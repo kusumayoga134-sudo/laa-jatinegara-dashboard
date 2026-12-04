@@ -224,18 +224,20 @@ export function computeCalloutLayout({
   // Sort items by radarX ascending
   items.sort((a, b) => a.radarX - b.radarX);
 
-  // CAD Static Obstacle Regions (Legend Model 4, Banner, Station Titles, Track Bands)
+  // CAD Static Obstacle Regions (Legend Model 5 with HANGER, Banner, Station Titles, Track Bands)
   const CAD_OBSTACLES = [
-    // Model 4 Legend Top-Right Box (X=2990..3191, Y=215..415 with protective clearance)
-    { x: 2945, y: 175, w: 325, h: 265 },
+    // Model 5 Legend Top-Right Box (X=2990..3190, Y=217..434 with protective clearance)
+    { x: 2945, y: 175, w: 325, h: 285 },
     // ST. JATINEGARA Station Header
     { x: 900, y: 382, w: 410, h: 86 },
     // Jatinegara Tracks Left/Center Band
     { x: 0, y: 468, w: 1645, h: 452 },
     // Klender & Buaran Titles + Upper Track Band
     { x: 1645, y: 715, w: 1630, h: 205 },
-    // Lower Tracks + Station Titles (ST. BEKASI, ST. KRANJI, ST. CAKUNG, ST. KLENDER BARU)
-    { x: 0, y: 1162, w: 3275, h: 368 },
+    // Right-turn BEKASI arrow label above KLENDER BARU corridor
+    { x: 3035, y: 1148, w: 120, h: 56 },
+    // Lower Tracks + Station Titles (ST. BEKASI, ST. KRANJI, ST. CAKUNG, ST. KLENDER BARU, Model 5 +dY)
+    { x: 0, y: 1202, w: 3275, h: 422 },
   ];
 
   const overlapsRect = (ax, ay, aw, ah, b, padX = GAP, padY = 8) => (
@@ -362,8 +364,8 @@ export function computeCalloutLayout({
       } else {
         topRightCards.push(item);
       }
-    } else if (item.radarY > 1320) {
-      // Zona Bawah: Bekasi/Kranji/Cakung Southern Tracks (arrows point UP)
+    } else if (item.radarY > 1402) {
+      // Zona Bawah: Bekasi/Kranji/Cakung/Klender Baru Southern Tracks (arrows point UP, Model 5 +dY)
       item.isUpper = false;
       bottomCards.push(item);
     } else if (item.radarY <= 1050) {
@@ -371,7 +373,7 @@ export function computeCalloutLayout({
       item.isUpper = false;
       midUpperCards.push(item);
     } else {
-      // Zona Tengah (Baris Bawah): St. Bekasi/Kranji/Cakung Northern Tracks (arrows point DOWN)
+      // Zona Tengah (Baris Bawah): St. Bekasi/Kranji/Cakung/Klender Baru Northern Tracks (arrows point DOWN)
       item.isUpper = true;
       midLowerCards.push(item);
     }
@@ -404,26 +406,26 @@ export function computeCalloutLayout({
     95
   );
 
-  // 3. Zona Tengah Upper (points at Y ~ 850..900 -> arrows point UP): staggered shelves from Y=924 downwards
+  // 3. Zona Tengah Upper (points at Y ~ 850..900 -> arrows point UP): staggered shelves from Y=934 downwards
   placeOnStaggeredShelves(
     midUpperCards,
-    (card) => [924, 996, 1068, 958, 1030],
+    (card) => [934, 1006, 1078, 970, 1042],
     placedCards,
     105
   );
 
-  // 4. Zona Tengah Lower (points at Y ~ 1190..1310 -> arrows point DOWN): staggered shelves from bottom Y=1158 upwards
+  // 4. Zona Tengah Lower (points at Y ~ 1270..1395 -> arrows point DOWN): staggered shelves from bottom Y=1198 upwards
   placeOnStaggeredShelves(
     midLowerCards,
-    (card) => [1156 - card.h, 1084 - Math.round(card.h * 0.4), 1014, 944, 924],
+    (card) => [1198 - card.h, 1126 - Math.round(card.h * 0.4), 1054, 982, 934],
     placedCards,
     105
   );
 
-  // 5. Zona Bawah (points at Y > 1320 -> arrows point UP): compact staggered shelves starting at Y = 1536
+  // 5. Zona Bawah (points at Y > 1402 -> arrows point UP): compact staggered shelves starting below DS 17/18 (Y = 1626)
   placeOnStaggeredShelves(
     bottomCards,
-    (card) => [1536, 1614, 1692, 1770],
+    (card) => [1626, 1696, 1756],
     placedCards,
     105
   );
@@ -844,6 +846,15 @@ function drawCategoryBadgeCanvas(ctx, key, cx, cy, size) {
       }
       break;
 
+    case 'HANGER':
+      ctx.strokeStyle = '#7427E7';
+      ctx.lineWidth = 1.75 * u;
+      ctx.beginPath();
+      ctx.moveTo(0, -5.6 * u);
+      ctx.lineTo(0, 5.6 * u);
+      ctx.stroke();
+      break;
+
     default:
       break;
   }
@@ -1086,13 +1097,13 @@ export async function renderUltraHdCanvas({
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, totalWidth, totalHeight);
 
-  // Load Model 4 Ultra-HD Lossless CAD Background image (9825 x 5505 px, cache-buster ?v=model4)
+  // Load Model 5 Ultra-HD Lossless CAD Background image (9825 x 5505 px, cache-buster ?v=model5)
   const img = new Image();
   img.crossOrigin = 'anonymous';
   await new Promise((resolve, reject) => {
     img.onload = () => resolve();
     img.onerror = () => reject(new Error('Failed to load base CAD map image'));
-    img.src = '/peta-laa-model4-hd.png?v=model4';
+    img.src = '/peta-laa-model5-hd.png?v=model5';
   });
 
   // Draw CAD map precisely in full canvas
