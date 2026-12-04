@@ -911,10 +911,10 @@ export default function PdfExportModal({
                           );
                         })}
 
-                        {/* Footer: +N pekerjaan lainnya (jika logs > 3) */}
-                        {card.logs.length > 3 && (
+                        {/* Footer: +N pekerjaan lainnya (jika logs > 4) */}
+                        {card.logs.length > 4 && (
                           <div className="text-center text-[5.5px] leading-[7px] font-semibold italic text-slate-400 border-t border-slate-200/80 mt-[2px] pt-[1px]">
-                            + {card.logs.length - 3} pekerjaan lainnya
+                            + {card.logs.length - 4} pekerjaan lainnya
                           </div>
                         )}
                       </div>

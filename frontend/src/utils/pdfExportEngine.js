@@ -126,7 +126,7 @@ function computeCardMetrics(line, displayLogs, totalLogs) {
   const PADDING_TOP = 3;
   const PADDING_BOT = 3.5;
   const ITEM_GAP = 4.5;
-  const FOOTER_H = totalLogs > 3 ? 10 : 0;
+  const FOOTER_H = totalLogs > 4 ? 10 : 0;
 
   let bodyH = 0;
   const logLayouts = displayLogs.map((log, idx) => {
@@ -196,7 +196,7 @@ export function computeCalloutLayout({
     const radarX = Math.round(rawX);
     const radarY = Math.round(rawY);
 
-    const displayLogs = logs.slice(0, 3);
+    const displayLogs = logs.slice(0, 4);
     const { headerH, cardH, logLayouts } = computeCardMetrics(line, displayLogs, logs.length);
 
     return {
@@ -1041,15 +1041,15 @@ function drawCalloutBox(ctx, card, scale) {
     }
   });
 
-  // Footer: +N pekerjaan lainnya (if logs > 3)
-  if (logs.length > 3) {
+  // Footer: +N pekerjaan lainnya (if logs > 4)
+  if (logs.length > 4) {
     currentLogY += 2 * scale;
     const footerY = currentLogY + 3.5 * scale;
     ctx.fillStyle = '#94a3b8';
     ctx.font = `italic 600 ${5.5 * scale}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`+ ${logs.length - 3} pekerjaan lainnya`, cardX + cardW / 2, footerY);
+    ctx.fillText(`+ ${logs.length - 4} pekerjaan lainnya`, cardX + cardW / 2, footerY);
   }
 
   ctx.restore();
