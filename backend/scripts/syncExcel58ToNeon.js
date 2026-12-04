@@ -230,33 +230,30 @@ async function main() {
     return;
   }
 
-  // Clean sync: delete old 2022-2023 logs (all existing old logs) and insert exact 58 records atomically
-  await prisma.$transaction(async (tx) => {
-    const delRes = await tx.maintenanceLog.deleteMany({
+  // Clean sync: delete old 2022-2023 logs and insert exact 58 records atomically via batch transaction
+  const [delRes, createRes] = await prisma.$transaction([
+    prisma.maintenanceLog.deleteMany({
       where: {
         OR: [{ tahun: { in: [2022, 2023] } }, { tahun: null }],
       },
-    });
-    console.log(`Deleted ${delRes.count} existing 2022-2023 records from Neon DB.`);
-
-    for (const rec of prepared) {
-      await tx.maintenanceLog.create({
-        data: {
-          timestamp: rec.timestamp,
-          tahun: rec.tahun,
-          bulan: rec.bulan,
-          kilometer: rec.kilometer,
-          targetType: rec.targetType,
-          targetCode: rec.targetCode,
-          targetId: rec.targetId,
-          actionType: rec.actionType,
-          technician: null,
-          description: rec.description,
-          status: rec.status,
-        },
-      });
-    }
-  });
+    }),
+    prisma.maintenanceLog.createMany({
+      data: prepared.map((rec) => ({
+        timestamp: rec.timestamp,
+        tahun: rec.tahun,
+        bulan: rec.bulan,
+        kilometer: rec.kilometer,
+        targetType: rec.targetType,
+        targetCode: rec.targetCode,
+        targetId: rec.targetId,
+        actionType: rec.actionType,
+        technician: null,
+        description: rec.description,
+        status: rec.status,
+      })),
+    }),
+  ]);
+  console.log(`Deleted ${delRes.count} old records, inserted ${createRes.count} new records in Neon DB.`);
 
   // Read back all rows from Neon PostgreSQL and verify 58/58 field-by-field
   const dbRows = await prisma.maintenanceLog.findMany({
