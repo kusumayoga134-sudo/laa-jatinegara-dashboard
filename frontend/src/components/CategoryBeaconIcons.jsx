@@ -19,7 +19,7 @@ export function detectBeaconCategories(logs = []) {
 
 /**
  * Tata letak ikon kategori anti-tabrakan dengan multi-row upward stacking otomatis.
- * Mendukung hingga 9 ikon sekaligus per segmen dan menjaga jarak aman terhadap radar tetangga.
+ * Mendukung hingga 10 ikon sekaligus per segmen dan menjaga jarak aman terhadap radar tetangga.
  */
 export function computeBeaconIconLayout(linesWithLogs = []) {
   const layoutMap = new Map();
@@ -70,7 +70,7 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     // Maximum icons fitting horizontally centered around dotX without crossing neighbor midpoint
     const maxColsBySpace = Math.max(
       1,
-      Math.min(9, Math.floor((Math.max(ICON_R * 2, maxHalfSpan * 2) - ICON_R * 2) / STEP_X) + 1)
+      Math.min(10, Math.floor((Math.max(ICON_R * 2, maxHalfSpan * 2) - ICON_R * 2) / STEP_X) + 1)
     );
 
     const n = categories.length;
@@ -241,6 +241,19 @@ function renderCategorySymbol(key) {
           <circle cx="1.9" cy="0" r="1.35" fill="#ffffff" strokeWidth="1.05" />
           <circle cx="5.6" cy="0" r="1.35" fill="#ffffff" strokeWidth="1.05" />
         </g>
+      );
+
+    case 'HANGER':
+      return (
+        <line
+          x1="0"
+          y1="-5.6"
+          x2="0"
+          y2="5.6"
+          stroke="#7427E7"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+        />
       );
 
     default:

@@ -687,7 +687,7 @@ export default function PdfExportModal({
             >
               {/* 1. CAD Blueprint Map Image Native AutoCAD (3275 x 1835 + Model 4 Legend) */}
               <img
-                src="/peta-laa-model4-hd.png?v=model4"
+                src="/peta-laa-model5-hd.png?v=model5"
                 alt="Peta Wilayah LAA UPT Resor 1.9 Jatinegara"
                 style={{
                   position: 'absolute',

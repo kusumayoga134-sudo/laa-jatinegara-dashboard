@@ -80,7 +80,7 @@ export function hasRealDescription(log) {
 }
 
 /**
- * 9 Kategori Ikon dari Kotak "KETERANGAN :" Model 4 (Single Source of Truth)
+ * 10 Kategori Ikon dari Kotak "KETERANGAN :" Model 5 (Single Source of Truth)
  */
 export const BEACON_CATEGORIES = [
   {
@@ -127,6 +127,11 @@ export const BEACON_CATEGORIES = [
     key: 'OHGW',
     label: 'OHGW',
     pattern: /ohgw|kawat\s*petir|ground\s*wire/i,
+  },
+  {
+    key: 'HANGER',
+    label: 'HANGER',
+    pattern: /\bhanger\b|ear\s*hanger|hanger\s*bar|hangger|henger/i,
   },
 ];
 
