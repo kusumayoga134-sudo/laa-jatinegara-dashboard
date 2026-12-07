@@ -6649,12 +6649,13 @@ export default function SchematicViewer({
                   minX: dotX,
                   maxX: dotX,
                   minY: dotY,
+                  maxY: dotY,
                 };
                 const { placements } = iconLayout;
                 const hitLeft = Math.min(dotX - 18, placements.length > 0 ? iconLayout.minX : dotX - 18);
                 const hitRight = Math.max(dotX + 18, placements.length > 0 ? iconLayout.maxX : dotX + 18);
                 const hitTop = Math.min(dotY - 18, placements.length > 0 ? iconLayout.minY : dotY - 18);
-                const hitBottom = dotY + 18;
+                const hitBottom = Math.max(dotY + 18, placements.length > 0 ? iconLayout.maxY : dotY + 18);
 
                 return (
                   <g
@@ -6749,9 +6750,9 @@ export default function SchematicViewer({
                       opacity="0.95"
                     />
 
-                    {/* 5. Ikon Kategori KETERANGAN (multi-row upward stacking anti-tabrakan) */}
+                    {/* 5. Ikon Kategori KETERANGAN (outward directional grouped stacking anti-tabrakan) */}
                     {placements.length > 0 && (
-                      <g data-beacon-icons={line.id}>
+                      <g data-beacon-icons={line.id} data-beacon-direction={iconLayout.direction || 'UP'}>
                         {placements.map(({ category, cx, cy }) => (
                           <CategoryBeaconIcon
                             key={`${line.id}-cat-${category.key}`}

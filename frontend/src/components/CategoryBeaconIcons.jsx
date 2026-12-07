@@ -18,8 +18,51 @@ export function detectBeaconCategories(logs = []) {
 }
 
 /**
- * Tata letak ikon kategori anti-tabrakan dengan multi-row upward stacking otomatis.
- * Mendukung hingga 10 ikon sekaligus per segmen dan menjaga jarak aman terhadap radar tetangga.
+ * Tentukan arah keluar (outward) klaster ikon berdasarkan sisi rel agar celah antar-rel bersih
+ * dan ikon tidak pernah melompat ke rel pasangan:
+ * - Rel sisi atas -> 'UP' (-Y)
+ * - Rel sisi bawah -> 'DOWN' (+Y)
+ * - Belokan vertikal kanan NASPAN 8 (kiri vs kanan) -> 'LEFT' (-X) / 'RIGHT' (+X)
+ */
+export function getBeaconStackDirection(line, center) {
+  const dotX = center?.x ?? 0;
+  const dotY = center?.y ?? 0;
+  const id = String(line?.id || '').toLowerCase();
+  const title = String(line?.title || '').toUpperCase();
+
+  // Belokan vertikal sisi kanan (NASPAN 8 BUA-KLDB): Hulu di sisi kiri, Hilir di sisi kanan
+  if (id === 'naspan_8b_bua_kldb_hu' || (dotX > 3120 && dotX <= 3162 && dotY > 900 && dotY < 1250)) {
+    return 'LEFT';
+  }
+  if (id === 'naspan_8b_bua_kldb_hi' || (dotX > 3162 && dotY > 900 && dotY < 1250)) {
+    return 'RIGHT';
+  }
+
+  // Koridor Atas (KPB-JNG, MRI-JNG, JNG-KLD-BUA)
+  if (dotY < 950) {
+    if (dotY < 620) {
+      return dotY >= 550 ? 'DOWN' : 'UP';
+    }
+    if (dotY < 785) {
+      if (id === 'jng_jalur_1' || id === 'jng_jalur_2') return 'DOWN';
+      return 'UP';
+    }
+    if (dotY >= 835) return 'DOWN';
+    return 'UP';
+  }
+
+  // Koridor Bawah (KLDB-CUK-KRI-BKS-BKT)
+  if (dotY >= 1402) return 'DOWN';
+  if (title.includes('JALUR 3') || title.includes('JALUR 4') || title.includes('JALUR 5')) {
+    return 'DOWN';
+  }
+  return 'UP';
+}
+
+/**
+ * Tata letak klaster ikon kategori dua arah keluar (Outward Directional Grouped Stacking).
+ * - Seluruh ikon pada 1 titik radar bergerak sebagai 1 klaster kompak yang utuh (tidak pernah terpecah).
+ * - Hard clamp menjaga klaster tidak pernah menyeberang ke rel berlawanan atau celah antar-rel.
  */
 export function computeBeaconIconLayout(linesWithLogs = []) {
   const layoutMap = new Map();
@@ -28,7 +71,7 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
   const ICON_R = 9.5;
   const STEP_X = 21.5;
   const STEP_Y = 21.5;
-  const FIRST_ROW_OFFSET = 22;
+  const FIRST_OFFSET = 22;
 
   const allRadars = linesWithLogs.map(({ line, center }) => ({
     id: line.id,
@@ -38,103 +81,193 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
 
   const placedIconCenters = [];
 
-  // Process top-to-bottom so upper beacons claim clean space and lower ones can dodge if needed
+  // Process clusters outward-aware: UP & LEFT/RIGHT top-to-bottom, DOWN bottom-to-top or left-to-right
   const ordered = [...linesWithLogs].sort((a, b) => a.center.y - b.center.y || a.center.x - b.center.x);
+
+  const clusterCollides = (candidatePts, selfId, direction, dotX, dotY) => {
+    for (const pt of candidatePts) {
+      const { cx, cy } = pt;
+      // Canvas bounds guard
+      if (cx < 14 || cx > 3261 || cy < 14 || cy > 1821) return true;
+
+      // Hard directional clamp: cluster may NEVER cross to the opposite side of its own rail
+      if (direction === 'UP' && cy > dotY - 14) return true;
+      if (direction === 'DOWN' && cy < dotY + 14) return true;
+      if (direction === 'LEFT' && cx > dotX - 14) return true;
+      if (direction === 'RIGHT' && cx < dotX + 14) return true;
+
+      // Avoid any other radar dot
+      for (const r of allRadars) {
+        if (r.id === selfId) continue;
+        if (Math.hypot(cx - r.x, cy - r.y) < ICON_R + 10.5) return true;
+      }
+
+      // Avoid previously placed icons from other radars
+      for (const prev of placedIconCenters) {
+        if (Math.abs(cx - prev.x) < ICON_R * 2 + 1 && Math.abs(cy - prev.y) < ICON_R * 2 + 1) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
 
   ordered.forEach(({ line, logs: lineLogs, center }) => {
     const categories = detectBeaconCategories(lineLogs);
+    const direction = getBeaconStackDirection(line, center);
+
     if (categories.length === 0) {
-      layoutMap.set(line.id, { categories: [], placements: [], minX: center.x, maxX: center.x, minY: center.y });
+      layoutMap.set(line.id, {
+        categories: [],
+        placements: [],
+        direction,
+        minX: center.x,
+        maxX: center.x,
+        minY: center.y,
+        maxY: center.y,
+      });
       return;
     }
 
     const dotX = center.x;
     const dotY = center.y;
-
-    // 1. Check horizontal corridor neighbors (same horizontal track height band <= 26px)
-    let leftNeighborX = -Infinity;
-    let rightNeighborX = Infinity;
-    for (const r of allRadars) {
-      if (r.id === line.id) continue;
-      if (Math.abs(r.y - dotY) <= 26) {
-        if (r.x < dotX && r.x > leftNeighborX) leftNeighborX = r.x;
-        if (r.x > dotX && r.x < rightNeighborX) rightNeighborX = r.x;
-      }
-    }
-
-    const leftClear = Number.isFinite(leftNeighborX) ? (dotX - leftNeighborX) / 2 - 2 : Infinity;
-    const rightClear = Number.isFinite(rightNeighborX) ? (rightNeighborX - dotX) / 2 - 2 : Infinity;
-    const edgeClear = Math.min(dotX - 18, 3275 - 18 - dotX);
-    const maxHalfSpan = Math.max(ICON_R, Math.min(leftClear, rightClear, edgeClear));
-
-    // Maximum icons fitting horizontally centered around dotX without crossing neighbor midpoint
-    const maxColsBySpace = Math.max(
-      1,
-      Math.min(10, Math.floor((Math.max(ICON_R * 2, maxHalfSpan * 2) - ICON_R * 2) / STEP_X) + 1)
-    );
-
     const n = categories.length;
-    let rows = [];
-    if (n <= maxColsBySpace) {
-      rows = [categories];
+
+    // Build compact grouped grid offsets relative to (dotX, dotY)
+    const relativeOffsets = [];
+
+    if (direction === 'UP' || direction === 'DOWN') {
+      const dirY = direction === 'UP' ? -1 : 1;
+
+      // Available horizontal clearance against same-corridor neighbors so single-row fits cleanly
+      let leftNeighborX = -Infinity;
+      let rightNeighborX = Infinity;
+      for (const r of allRadars) {
+        if (r.id === line.id) continue;
+        if (Math.abs(r.y - dotY) <= 26) {
+          if (r.x < dotX && r.x > leftNeighborX) leftNeighborX = r.x;
+          if (r.x > dotX && r.x < rightNeighborX) rightNeighborX = r.x;
+        }
+      }
+
+      const leftClear = Number.isFinite(leftNeighborX) ? (dotX - leftNeighborX) / 2 - 2 : Infinity;
+      const rightClear = Number.isFinite(rightNeighborX) ? (rightNeighborX - dotX) / 2 - 2 : Infinity;
+      const edgeClear = Math.min(dotX - 18, 3275 - 18 - dotX);
+      const maxHalfSpan = Math.max(ICON_R, Math.min(leftClear, rightClear, edgeClear));
+
+      const maxColsBySpace = Math.max(
+        1,
+        Math.min(10, Math.floor((Math.max(ICON_R * 2, maxHalfSpan * 2) - ICON_R * 2) / STEP_X) + 1)
+      );
+
+      let rows = [];
+      if (n <= maxColsBySpace) {
+        rows = [categories];
+      } else {
+        const rowCount = Math.ceil(n / maxColsBySpace);
+        const base = Math.floor(n / rowCount);
+        const rem = n % rowCount;
+        let cursor = 0;
+        for (let r = 0; r < rowCount; r++) {
+          const countInRow = base + (r < rem ? 1 : 0);
+          rows.push(categories.slice(cursor, cursor + countInRow));
+          cursor += countInRow;
+        }
+      }
+
+      rows.forEach((rowCats, rIdx) => {
+        const offsetY = dirY * (FIRST_OFFSET + rIdx * STEP_Y);
+        const rowOffsetStartX = -((rowCats.length - 1) * STEP_X) / 2;
+        rowCats.forEach((cat, cIdx) => {
+          relativeOffsets.push({
+            category: cat,
+            dx: rowOffsetStartX + cIdx * STEP_X,
+            dy: offsetY,
+          });
+        });
+      });
     } else {
-      const rowCount = Math.ceil(n / maxColsBySpace);
-      const base = Math.floor(n / rowCount);
-      const rem = n % rowCount;
+      // 'LEFT' or 'RIGHT': arrange vertically centered on dotY, expanding outward along X if > 3 icons
+      const dirX = direction === 'LEFT' ? -1 : 1;
+      const maxRowsPerCol = 3;
+      const colCount = Math.ceil(n / maxRowsPerCol);
+      const base = Math.floor(n / colCount);
+      const rem = n % colCount;
       let cursor = 0;
-      for (let r = 0; r < rowCount; r++) {
-        const countInRow = base + (r < rem ? 1 : 0);
-        rows.push(categories.slice(cursor, cursor + countInRow));
-        cursor += countInRow;
+      for (let colIdx = 0; colIdx < colCount; colIdx++) {
+        const countInCol = base + (colIdx < rem ? 1 : 0);
+        const colSlice = categories.slice(cursor, cursor + countInCol);
+        cursor += countInCol;
+        const offsetX = dirX * (FIRST_OFFSET + colIdx * STEP_X);
+        const startOffsetY = -((colSlice.length - 1) * STEP_Y) / 2;
+        colSlice.forEach((cat, rIdx) => {
+          relativeOffsets.push({
+            category: cat,
+            dx: offsetX,
+            dy: startOffsetY + rIdx * STEP_Y,
+          });
+        });
       }
     }
 
-    const placements = [];
-    let currentY = dotY - FIRST_ROW_OFFSET;
-
-    rows.forEach((rowCats) => {
-      const rowStartX = dotX - ((rowCats.length - 1) * STEP_X) / 2;
-
-      // Ensure this row does not collide vertically with another radar dot or previously placed icon
-      for (let guard = 0; guard < 12; guard++) {
-        let hasCollision = false;
-        for (let cIdx = 0; cIdx < rowCats.length; cIdx++) {
-          const cx = rowStartX + cIdx * STEP_X;
-          for (const r of allRadars) {
-            if (r.id === line.id) continue;
-            if (Math.hypot(cx - r.x, currentY - r.y) < ICON_R + 10.5) {
-              hasCollision = true;
-              break;
-            }
+    // Rigid cluster placement: shift the WHOLE cluster strictly outward if needed (never break cluster apart)
+    let chosenPts = null;
+    if (direction === 'UP' || direction === 'DOWN') {
+      const dirY = direction === 'UP' ? -1 : 1;
+      for (let step = 0; step < 10; step++) {
+        const shiftY = dirY * step * STEP_Y;
+        const nudgesX = step === 0 ? [0] : [0, -10, 10, -20, 20];
+        for (const shiftX of nudgesX) {
+          const cand = relativeOffsets.map((o) => ({
+            category: o.category,
+            cx: dotX + o.dx + shiftX,
+            cy: dotY + o.dy + shiftY,
+          }));
+          if (!clusterCollides(cand, line.id, direction, dotX, dotY)) {
+            chosenPts = cand;
+            break;
           }
-          if (hasCollision) break;
-          for (const prev of placedIconCenters) {
-            if (Math.abs(cx - prev.x) < ICON_R * 2 + 1 && Math.abs(currentY - prev.y) < ICON_R * 2 + 1) {
-              hasCollision = true;
-              break;
-            }
-          }
-          if (hasCollision) break;
         }
-        if (!hasCollision) break;
-        currentY -= STEP_Y;
+        if (chosenPts) break;
       }
+    } else {
+      const dirX = direction === 'LEFT' ? -1 : 1;
+      for (let step = 0; step < 8; step++) {
+        const shiftX = dirX * step * STEP_X;
+        const nudgesY = step === 0 ? [0] : [0, -10, 10, -20, 20];
+        for (const shiftY of nudgesY) {
+          const cand = relativeOffsets.map((o) => ({
+            category: o.category,
+            cx: dotX + o.dx + shiftX,
+            cy: dotY + o.dy + shiftY,
+          }));
+          if (!clusterCollides(cand, line.id, direction, dotX, dotY)) {
+            chosenPts = cand;
+            break;
+          }
+        }
+        if (chosenPts) break;
+      }
+    }
 
-      rowCats.forEach((cat, cIdx) => {
-        const cx = rowStartX + cIdx * STEP_X;
-        const cy = currentY;
-        placements.push({ category: cat, cx, cy });
-        placedIconCenters.push({ x: cx, y: cy });
-      });
+    const placements =
+      chosenPts ||
+      relativeOffsets.map((o) => ({
+        category: o.category,
+        cx: dotX + o.dx,
+        cy: dotY + o.dy,
+      }));
 
-      currentY -= STEP_Y;
+    placements.forEach((p) => {
+      placedIconCenters.push({ x: p.cx, y: p.cy });
     });
 
     const minX = Math.min(...placements.map((p) => p.cx - ICON_R - 2));
     const maxX = Math.max(...placements.map((p) => p.cx + ICON_R + 2));
     const minY = Math.min(...placements.map((p) => p.cy - ICON_R - 2));
+    const maxY = Math.max(...placements.map((p) => p.cy + ICON_R + 2));
 
-    layoutMap.set(line.id, { categories, placements, minX, maxX, minY });
+    layoutMap.set(line.id, { categories, placements, direction, minX, maxX, minY, maxY });
   });
 
   return layoutMap;
