@@ -9,6 +9,7 @@ const logController = require('../controllers/logController');
 const alertController = require('../controllers/alertController');
 const statsController = require('../controllers/statsController');
 const authController = require('../controllers/authController');
+const calloutPositionController = require('../controllers/calloutPositionController');
 
 // Authentication (Admin Security: User 1.9, Password 191)
 router.post('/auth/login', authController.login);
@@ -44,5 +45,9 @@ router.post('/logs/delete/:id', logController.deleteLog);
 // SCADA Alerts
 router.get('/alerts', alertController.getAllAlerts);
 router.patch('/alerts/:id/ack', alertController.acknowledgeAlert);
+
+// PDF Export Callout Positions (Permanent per-year storage in Neon DB)
+router.get('/callout-positions', calloutPositionController.getCalloutPositions);
+router.put('/callout-positions', calloutPositionController.upsertCalloutPositions);
 
 module.exports = router;

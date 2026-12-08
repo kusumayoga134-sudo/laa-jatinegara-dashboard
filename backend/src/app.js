@@ -78,6 +78,7 @@ app.get('/api', (req, res) => {
       telemetry: '/api/telemetry',
       logs: '/api/logs',
       alerts: '/api/alerts',
+      calloutPositions: '/api/callout-positions',
     },
   });
 });
