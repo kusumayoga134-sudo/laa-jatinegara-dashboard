@@ -82,9 +82,9 @@ export default function PdfExportModal({
   const activeYearRef = useRef(activeYear);
   activeYearRef.current = activeYear;
 
-  // Per-year Zoom (100% - 1500%) & Pan state: { [year]: { zoom, panX, panY } }
+  // Per-year Zoom (100% - 1000%) & Pan state: { [year]: { zoom, panX, panY } }
   const MIN_PREVIEW_ZOOM = 1.0;
-  const MAX_PREVIEW_ZOOM = 15.0;
+  const MAX_PREVIEW_ZOOM = 10.0;
   const [viewByYear, setViewByYear] = useState({});
   const [panningYear, setPanningYear] = useState(null);
   const panDragRef = useRef(null);
@@ -1146,7 +1146,7 @@ export default function PdfExportModal({
                     onClick={handleZoomIn}
                     disabled={!activePage || isMaxZoom}
                     className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                    title="Perbesar Peta (+) [Maks 1500%]"
+                    title="Perbesar Peta (+) [Maks 1000%]"
                   >
                     <ZoomIn className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                   </button>
@@ -1316,6 +1316,8 @@ export default function PdfExportModal({
                     const isActive = activePage?.year === page.year;
                     const pageView = getViewForYear(page.year);
                     const totalPageScale = fitScale * pageView.zoom;
+                    const stageW = Math.round(CANVAS_W * totalPageScale);
+                    const stageH = Math.round(CANVAS_H * totalPageScale);
                     const isZoomed = pageView.zoom > MIN_PREVIEW_ZOOM;
                     const isPanningThis = panningYear === page.year;
 
@@ -1407,15 +1409,15 @@ export default function PdfExportModal({
                                 pagePaperRefs.current[page.year] = el;
                               }}
                               style={{
-                                width: `${CANVAS_W}px`,
-                                height: `${CANVAS_H}px`,
-                                transform: `translate3d(${pageView.panX}px, ${pageView.panY}px, 0) scale(${totalPageScale})`,
-                                transformOrigin: '0 0',
-                                willChange: isZoomed ? 'transform' : 'auto',
+                                position: 'absolute',
+                                left: `${pageView.panX}px`,
+                                top: `${pageView.panY}px`,
+                                width: `${stageW}px`,
+                                height: `${stageH}px`,
                               }}
-                              className="bg-white relative overflow-hidden"
+                              className="bg-white overflow-hidden"
                             >
-                              {/* 1. Full 100% Base CAD Map (Never cropped or hidden) */}
+                              {/* 1. Full 100% Base CAD Map rendered at native physical stageW x stageH (NO CSS scale() blur) */}
                               <img
                                 src="/peta-laa-model5-hd.png?v=model5"
                                 alt={`Peta Wilayah LAA Tahun ${page.year}`}
@@ -1423,105 +1425,133 @@ export default function PdfExportModal({
                                   position: 'absolute',
                                   left: 0,
                                   top: 0,
-                                  width: `${CANVAS_W}px`,
-                                  height: `${CANVAS_H}px`,
+                                  width: `${stageW}px`,
+                                  height: `${stageH}px`,
                                   objectFit: 'contain',
                                   pointerEvents: 'none',
                                   userSelect: 'none',
-                                  imageRendering: 'high-quality',
+                                  imageRendering: 'auto',
                                 }}
                                 draggable={false}
                               />
 
-                              {/* 2. Radar Glow Beacons (Exclusive to Year Y) */}
-                              {showRadar &&
-                                page.cards.map((card) => {
-                                  const cx = card.radarX;
-                                  const cy = card.radarY;
-                                  const count = card.logs.length;
-                                  return (
-                                    <div
-                                      key={`radar-${page.year}-${card.id}`}
-                                      data-radar-dot="true"
-                                      style={{
-                                        position: 'absolute',
-                                        left: `${cx}px`,
-                                        top: `${cy}px`,
-                                        transform: 'translate(-50%, -50%)',
-                                        pointerEvents: 'none',
-                                        zIndex: 15,
-                                      }}
-                                      className="flex items-center justify-center"
-                                    >
-                                      <span className="absolute w-10 h-10 rounded-full bg-red-500/25 animate-ping opacity-75" />
-                                      <span className="absolute w-7 h-7 rounded-full border-2 border-red-500/80" />
-                                      <span className="w-3.5 h-3.5 rounded-full bg-red-600 border-2 border-white shadow-md" />
-                                      {count > 1 && (
-                                        <span className="absolute -top-3 -right-3 px-1.5 py-0.5 rounded-full bg-red-700 text-white font-extrabold text-[9px] shadow-sm leading-none border border-white">
-                                          {count}
-                                        </span>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-
-                              {/* 3. SVG Orthogonal Elbow Leader Lines */}
-                              {showCallouts && page.cards.length > 0 && (
+                              {/* 2 & 3. Pure Vector SVG Layer (Radar Glow Beacons + Red Orthogonal Elbow Leader Lines) */}
+                              {(showRadar || (showCallouts && page.cards.length > 0)) && (
                                 <svg
                                   viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
-                                  className="absolute inset-0 w-full h-full pointer-events-none"
+                                  width={stageW}
+                                  height={stageH}
+                                  className="absolute inset-0 pointer-events-none"
                                   style={{ zIndex: 20 }}
                                 >
-                                  {page.cards.map((card) => {
-                                    const svgPath = getElbowSvgPath(card);
-                                    const beaconRadius = 8;
-                                    const arrowEndY = card.isUpper
-                                      ? card.radarY - beaconRadius
-                                      : card.radarY + beaconRadius;
-                                    const headLen = 5.5;
-                                    const headW = 3.3;
+                                  <defs>
+                                    <radialGradient id={`radarHalo-${page.year}`} cx="50%" cy="50%" r="50%">
+                                      <stop offset="0%" stopColor="#ef4444" stopOpacity="0.4" />
+                                      <stop offset="60%" stopColor="#ef4444" stopOpacity="0.18" />
+                                      <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
+                                    </radialGradient>
+                                  </defs>
 
-                                    return (
-                                      <g key={`arrow-${page.year}-${card.id}`}>
-                                        <path
-                                          d={svgPath}
-                                          fill="none"
-                                          stroke="#ffffff"
-                                          strokeWidth="2.8"
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                        />
-                                        <path
-                                          d={svgPath}
-                                          fill="none"
-                                          stroke="#dc2626"
-                                          strokeWidth="1.35"
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                        />
-                                        <polygon
-                                          points={
-                                            card.isUpper
-                                              ? `${card.radarX},${arrowEndY} ${card.radarX - headW},${arrowEndY - headLen} ${card.radarX},${arrowEndY - headLen * 0.75} ${card.radarX + headW},${arrowEndY - headLen}`
-                                              : `${card.radarX},${arrowEndY} ${card.radarX - headW},${arrowEndY + headLen} ${card.radarX},${arrowEndY + headLen * 0.75} ${card.radarX + headW},${arrowEndY + headLen}`
-                                          }
-                                          fill="#dc2626"
-                                        />
-                                        <circle cx={card.startX} cy={card.startY} r="2.2" fill="#dc2626" />
-                                        <circle cx={card.startX} cy={card.startY} r="1.0" fill="#ffffff" />
-                                      </g>
-                                    );
-                                  })}
+                                  {/* Red Radar Dots (pure SVG vector crisp at 100%-1000%) */}
+                                  {showRadar &&
+                                    page.cards.map((card) => {
+                                      const cx = card.radarX;
+                                      const cy = card.radarY;
+                                      const count = card.logs.length;
+                                      return (
+                                        <g key={`radar-${page.year}-${card.id}`} data-radar-dot="true">
+                                          <circle cx={cx} cy={cy} r="22" fill={`url(#radarHalo-${page.year})`} />
+                                          <circle
+                                            cx={cx}
+                                            cy={cy}
+                                            r="14"
+                                            fill="none"
+                                            stroke="#ef4444"
+                                            strokeOpacity="0.8"
+                                            strokeWidth="2"
+                                          />
+                                          <circle
+                                            cx={cx}
+                                            cy={cy}
+                                            r="7"
+                                            fill="#dc2626"
+                                            stroke="#ffffff"
+                                            strokeWidth="2"
+                                          />
+                                          {count > 1 && (
+                                            <g transform={`translate(${cx + 11}, ${cy - 11})`}>
+                                              <circle cx="0" cy="0" r="7.5" fill="#b91c1c" stroke="#ffffff" strokeWidth="1.2" />
+                                              <text
+                                                x="0"
+                                                y="0.5"
+                                                textAnchor="middle"
+                                                dominantBaseline="central"
+                                                fill="#ffffff"
+                                                fontSize="8.5"
+                                                fontWeight="800"
+                                                fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+                                              >
+                                                {count}
+                                              </text>
+                                            </g>
+                                          )}
+                                        </g>
+                                      );
+                                    })}
+
+                                  {/* Slim Red Orthogonal Elbow Leader Lines */}
+                                  {showCallouts &&
+                                    page.cards.map((card) => {
+                                      const svgPath = getElbowSvgPath(card);
+                                      const beaconRadius = 8;
+                                      const arrowEndY = card.isUpper
+                                        ? card.radarY - beaconRadius
+                                        : card.radarY + beaconRadius;
+                                      const headLen = 5.5;
+                                      const headW = 3.3;
+
+                                      return (
+                                        <g key={`arrow-${page.year}-${card.id}`}>
+                                          <path
+                                            d={svgPath}
+                                            fill="none"
+                                            stroke="#ffffff"
+                                            strokeWidth="2.8"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                          />
+                                          <path
+                                            d={svgPath}
+                                            fill="none"
+                                            stroke="#dc2626"
+                                            strokeWidth="1.35"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                          />
+                                          <polygon
+                                            points={
+                                              card.isUpper
+                                                ? `${card.radarX},${arrowEndY} ${card.radarX - headW},${arrowEndY - headLen} ${card.radarX},${arrowEndY - headLen * 0.75} ${card.radarX + headW},${arrowEndY - headLen}`
+                                                : `${card.radarX},${arrowEndY} ${card.radarX - headW},${arrowEndY + headLen} ${card.radarX},${arrowEndY + headLen * 0.75} ${card.radarX + headW},${arrowEndY + headLen}`
+                                            }
+                                            fill="#dc2626"
+                                          />
+                                          <circle cx={card.startX} cy={card.startY} r="2.2" fill="#dc2626" />
+                                          <circle cx={card.startX} cy={card.startY} r="1.0" fill="#ffffff" />
+                                        </g>
+                                      );
+                                    })}
                                 </svg>
                               )}
 
-                              {/* 4. Interactive Draggable Callout Cards (Independent per Year) */}
+                              {/* 4. Native-Font Draggable Callout Cards (0% CSS scale(), subpixel crisp at 100%-1000%) */}
                               {showCallouts &&
                                 page.cards.map((card) => {
                                   const isDraggingThis =
                                     draggingCard?.year === page.year &&
                                     draggingCard?.id === card.id;
                                   const trackColor = card.line.color || '#334155';
+                                  const s = totalPageScale;
 
                                   return (
                                     <div
@@ -1529,50 +1559,83 @@ export default function PdfExportModal({
                                       data-callout-card="true"
                                       data-callout-year={page.year}
                                       data-callout-id={card.id}
+                                      data-cad-x={card.x}
+                                      data-cad-y={card.y}
                                       onPointerDown={(e) => handleCardPointerDown(e, card, page.year)}
                                       draggable={false}
                                       style={{
                                         position: 'absolute',
-                                        left: `${card.x}px`,
-                                        top: `${card.y}px`,
-                                        width: `${card.w}px`,
-                                        height: `${card.h}px`,
+                                        left: `${card.x * s}px`,
+                                        top: `${card.y * s}px`,
+                                        width: `${card.w * s}px`,
+                                        height: `${card.h * s}px`,
+                                        borderRadius: `${Math.max(2, 4 * s)}px`,
+                                        borderWidth: `${Math.max(1, 0.85 * s)}px`,
                                         cursor: isDraggingThis ? 'grabbing' : 'grab',
                                         zIndex: isDraggingThis ? 50 : 30,
                                         touchAction: 'none',
                                         userSelect: 'none',
                                       }}
-                                      className={`rounded-[4px] bg-white border ${
+                                      className={`bg-white border-solid ${
                                         isDraggingThis
-                                          ? 'ring-2 ring-blue-500 shadow-lg scale-[1.02] border-blue-500'
+                                          ? 'ring-2 ring-blue-500 shadow-lg border-blue-500'
                                           : 'border-slate-300 shadow-md hover:shadow-lg hover:border-slate-400'
                                       } select-none overflow-hidden flex flex-col transition-shadow`}
                                     >
                                       <div
-                                        className="absolute left-0 top-0 bottom-0 w-[2.5px]"
-                                        style={{ backgroundColor: trackColor }}
+                                        className="absolute left-0 top-0 bottom-0"
+                                        style={{
+                                          width: `${Math.max(1.5, 2.5 * s)}px`,
+                                          backgroundColor: trackColor,
+                                        }}
                                       />
 
                                       <div
-                                        className="bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-1 pl-[7px] pr-[5px] py-[2.5px] shrink-0"
-                                        style={{ minHeight: `${card.headerH || 14}px` }}
+                                        className="bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0"
+                                        style={{
+                                          minHeight: `${(card.headerH || 14) * s}px`,
+                                          padding: `${2.5 * s}px ${5 * s}px ${2.5 * s}px ${7 * s}px`,
+                                          gap: `${3 * s}px`,
+                                        }}
                                       >
-                                        <div className="flex items-center gap-1 min-w-0 flex-1">
+                                        <div
+                                          className="flex items-center min-w-0 flex-1"
+                                          style={{ gap: `${3 * s}px` }}
+                                        >
                                           <span
-                                            className="w-[5px] h-[5px] rounded-full shrink-0 border border-white shadow-2xs"
-                                            style={{ backgroundColor: trackColor }}
+                                            className="rounded-full shrink-0 border border-white"
+                                            style={{
+                                              width: `${Math.max(2, 5 * s)}px`,
+                                              height: `${Math.max(2, 5 * s)}px`,
+                                              backgroundColor: trackColor,
+                                            }}
                                           />
                                           <span
-                                            className="font-bold text-[6.8px] leading-[8.2px] text-slate-900 whitespace-normal break-words"
+                                            className="font-bold text-slate-900 whitespace-normal break-words"
+                                            style={{
+                                              fontSize: `${6.8 * s}px`,
+                                              lineHeight: `${8.2 * s}px`,
+                                            }}
                                             title={card.line.title || card.line.code}
                                           >
                                             {card.line.title || card.line.code}
                                           </span>
                                         </div>
-                                        <GripVertical className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                                        <GripVertical
+                                          className="text-slate-400 shrink-0"
+                                          style={{
+                                            width: `${Math.max(5, 10 * s)}px`,
+                                            height: `${Math.max(5, 10 * s)}px`,
+                                          }}
+                                        />
                                       </div>
 
-                                      <div className="pl-[7px] pr-[5px] py-[3px] flex-1 flex flex-col justify-start bg-white overflow-hidden">
+                                      <div
+                                        className="flex-1 flex flex-col justify-start bg-white overflow-hidden"
+                                        style={{
+                                          padding: `${3 * s}px ${5 * s}px ${3 * s}px ${7 * s}px`,
+                                        }}
+                                      >
                                         {card.displayLogs.map((log, idx) => {
                                           const { actionName, timeLabel, kilometer, description, hasDescription } =
                                             getCleanLogDetails(log, card.line);
@@ -1581,27 +1644,52 @@ export default function PdfExportModal({
                                           return (
                                             <div
                                               key={idx}
-                                              className={
-                                                idx > 0 ? 'border-t border-slate-200/80 mt-[2px] pt-[2px]' : ''
+                                              style={
+                                                idx > 0
+                                                  ? {
+                                                      borderTop: `${Math.max(0.5, 0.7 * s)}px solid rgba(226, 232, 240, 0.85)`,
+                                                      marginTop: `${2 * s}px`,
+                                                      paddingTop: `${2 * s}px`,
+                                                    }
+                                                  : undefined
                                               }
                                             >
                                               <div
                                                 className={
                                                   itemCategories.length > 0
-                                                    ? 'flex items-start justify-between gap-[3px] min-h-[10.5px]'
+                                                    ? 'flex items-start justify-between'
                                                     : ''
+                                                }
+                                                style={
+                                                  itemCategories.length > 0
+                                                    ? {
+                                                        gap: `${3 * s}px`,
+                                                        minHeight: `${10.5 * s}px`,
+                                                      }
+                                                    : undefined
                                                 }
                                               >
                                                 <div
-                                                  className="font-bold text-[6.4px] leading-[7.6px] text-slate-900 whitespace-normal break-words min-w-0 flex-1"
+                                                  className="font-bold text-slate-900 whitespace-normal break-words min-w-0 flex-1"
+                                                  style={{
+                                                    fontSize: `${6.4 * s}px`,
+                                                    lineHeight: `${7.6 * s}px`,
+                                                  }}
                                                   title={actionName}
                                                 >
                                                   {actionName}
                                                 </div>
                                                 {itemCategories.length > 0 && (
-                                                  <div className="flex items-center gap-[1.5px] shrink-0">
+                                                  <div
+                                                    className="flex items-center shrink-0"
+                                                    style={{ gap: `${1.5 * s}px` }}
+                                                  >
                                                     {itemCategories.map((cat) => (
-                                                      <CategoryBadgeIcon key={cat.key} category={cat} size={10.5} />
+                                                      <CategoryBadgeIcon
+                                                        key={cat.key}
+                                                        category={cat}
+                                                        size={Math.max(6, 10.5 * s)}
+                                                      />
                                                     ))}
                                                   </div>
                                                 )}
@@ -1609,7 +1697,12 @@ export default function PdfExportModal({
 
                                               {kilometer && (
                                                 <div
-                                                  className="font-bold text-[6.0px] leading-[7.2px] text-blue-600 whitespace-normal break-words mt-[1px]"
+                                                  className="font-bold text-blue-600 whitespace-normal break-words"
+                                                  style={{
+                                                    fontSize: `${6.0 * s}px`,
+                                                    lineHeight: `${7.2 * s}px`,
+                                                    marginTop: `${1 * s}px`,
+                                                  }}
                                                   title={kilometer}
                                                 >
                                                   {kilometer}
@@ -1618,7 +1711,12 @@ export default function PdfExportModal({
 
                                               {hasDescription && (
                                                 <div
-                                                  className="font-bold text-[6.4px] leading-[7.6px] text-[#DC2626] whitespace-normal break-words mt-[1px]"
+                                                  className="font-bold text-[#DC2626] whitespace-normal break-words"
+                                                  style={{
+                                                    fontSize: `${6.4 * s}px`,
+                                                    lineHeight: `${7.6 * s}px`,
+                                                    marginTop: `${1 * s}px`,
+                                                  }}
                                                   title={description}
                                                 >
                                                   {description}
@@ -1627,7 +1725,12 @@ export default function PdfExportModal({
 
                                               {timeLabel && (
                                                 <div
-                                                  className="font-bold text-[6.4px] leading-[7.6px] text-slate-900 whitespace-normal break-words mt-[1px]"
+                                                  className="font-bold text-slate-900 whitespace-normal break-words"
+                                                  style={{
+                                                    fontSize: `${6.4 * s}px`,
+                                                    lineHeight: `${7.6 * s}px`,
+                                                    marginTop: `${1 * s}px`,
+                                                  }}
                                                   title={timeLabel}
                                                 >
                                                   {timeLabel}
@@ -1638,7 +1741,16 @@ export default function PdfExportModal({
                                         })}
 
                                         {card.logs.length > 4 && (
-                                          <div className="text-center text-[5.5px] leading-[7px] font-semibold italic text-slate-400 border-t border-slate-200/80 mt-[2px] pt-[1px]">
+                                          <div
+                                            className="text-center font-semibold italic text-slate-400"
+                                            style={{
+                                              fontSize: `${5.5 * s}px`,
+                                              lineHeight: `${7 * s}px`,
+                                              borderTop: `${Math.max(0.5, 0.7 * s)}px solid rgba(226, 232, 240, 0.85)`,
+                                              marginTop: `${2 * s}px`,
+                                              paddingTop: `${1 * s}px`,
+                                            }}
+                                          >
                                             + {card.logs.length - 4} pekerjaan lainnya
                                           </div>
                                         )}
@@ -1661,7 +1773,7 @@ export default function PdfExportModal({
               <div className="hidden sm:flex absolute bottom-3 left-4 bg-slate-900/90 backdrop-blur-md border border-slate-800 text-[11px] text-slate-300 px-3 py-1 rounded-full shadow-lg items-center gap-2 pointer-events-none">
                 <Info className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                 <span>
-                  Halaman aktif: <strong className="text-white">Tahun {activePage.year}</strong> ({activePage.locationCount} kotak / {activePage.totalJobs} pekerjaan) • Ctrl+Scroll / tombol Zoom (100–1500%) • Tarik peta saat zoom • Geser kotak callout tersimpan ke Neon.
+                  Halaman aktif: <strong className="text-white">Tahun {activePage.year}</strong> ({activePage.locationCount} kotak / {activePage.totalJobs} pekerjaan) • Ctrl+Scroll / tombol Zoom (100–1000%) • Tarik peta saat zoom • Geser kotak callout tersimpan ke Neon.
                 </span>
               </div>
             )}
