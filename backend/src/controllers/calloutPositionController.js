@@ -3,13 +3,32 @@ const prisma = require('../db');
 let ensureTablePromise = null;
 
 /**
+ * Retry helper for Neon serverless transient/idle connection drops
+ */
+async function withNeonRetry(operation) {
+  try {
+    return await operation();
+  } catch (err) {
+    const msg = String(err?.message || '').toLowerCase();
+    const isTransient =
+      err?.code === 'P1017' ||
+      err?.code === 'P2024' ||
+      msg.includes('closed') ||
+      msg.includes('connection') ||
+      msg.includes('timeout');
+    if (!isTransient) throw err;
+    return await operation();
+  }
+}
+
+/**
  * Ensure isolated `pdf_callout_positions` table exists in PostgreSQL Neon
  * without touching any existing Prisma tables or work logs.
  */
 async function ensureCalloutPositionsTable() {
   if (!ensureTablePromise) {
-    ensureTablePromise = prisma
-      .$executeRawUnsafe(`
+    ensureTablePromise = withNeonRetry(() =>
+      prisma.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS pdf_callout_positions (
           year INTEGER NOT NULL,
           target_id TEXT NOT NULL,
@@ -19,10 +38,10 @@ async function ensureCalloutPositionsTable() {
           PRIMARY KEY (year, target_id)
         )
       `)
-      .catch((err) => {
-        ensureTablePromise = null;
-        throw err;
-      });
+    ).catch((err) => {
+      ensureTablePromise = null;
+      throw err;
+    });
   }
   return ensureTablePromise;
 }
@@ -85,11 +104,13 @@ exports.getCalloutPositions = async (req, res) => {
   try {
     await ensureCalloutPositionsTable();
 
-    const rows = await prisma.$queryRawUnsafe(`
-      SELECT year, target_id, x, y, updated_at
-      FROM pdf_callout_positions
-      ORDER BY year ASC, target_id ASC
-    `);
+    const rows = await withNeonRetry(() =>
+      prisma.$queryRawUnsafe(`
+        SELECT year, target_id, x, y, updated_at
+        FROM pdf_callout_positions
+        ORDER BY year ASC, target_id ASC
+      `)
+    );
 
     const grouped = {};
     for (const row of rows) {
@@ -131,19 +152,21 @@ exports.upsertCalloutPositions = async (req, res) => {
       });
     }
 
-    await prisma.$transaction(
-      items.map((item) =>
-        prisma.$executeRawUnsafe(
-          `
-            INSERT INTO pdf_callout_positions (year, target_id, x, y, updated_at)
-            VALUES ($1, $2, $3, $4, NOW())
-            ON CONFLICT (year, target_id)
-            DO UPDATE SET x = EXCLUDED.x, y = EXCLUDED.y, updated_at = NOW()
-          `,
-          item.year,
-          item.targetId,
-          item.x,
-          item.y
+    await withNeonRetry(() =>
+      prisma.$transaction(
+        items.map((item) =>
+          prisma.$executeRawUnsafe(
+            `
+              INSERT INTO pdf_callout_positions (year, target_id, x, y, updated_at)
+              VALUES ($1, $2, $3, $4, NOW())
+              ON CONFLICT (year, target_id)
+              DO UPDATE SET x = EXCLUDED.x, y = EXCLUDED.y, updated_at = NOW()
+            `,
+            item.year,
+            item.targetId,
+            item.x,
+            item.y
+          )
         )
       )
     );
