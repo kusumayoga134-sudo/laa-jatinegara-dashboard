@@ -614,22 +614,22 @@ export default function PdfExportModal({
               onClick={handleDownloadPdf}
               disabled={isExporting || noYearSelected}
               data-export-pdf-header-btn="true"
-              className="hidden sm:flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-xs shadow-md shadow-red-900/30 transition cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+              className="flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-xs shadow-md shadow-red-900/30 transition cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
               title={
                 noYearSelected
                   ? 'Pilih minimal 1 tahun terlebih dahulu untuk export PDF'
-                  : `Download PDF Ultra HD berisi ${selectedYearsSorted.length} halaman kronologis`
+                  : `Download Dokumen PDF Ultra HD (${selectedYearsSorted.length} halaman kronologis)`
               }
             >
               {isExporting ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   <span>Memproses...</span>
                 </>
               ) : (
                 <>
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download PDF ({selectedYearsSorted.length} Hal)</span>
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span className="whitespace-nowrap">Download PDF</span>
                 </>
               )}
             </button>
@@ -1117,31 +1117,6 @@ export default function PdfExportModal({
                                 draggable={false}
                               />
 
-                              {/* 1B. CAD Year & Page Stamp Badge in Safe Top-Header White Space (matching PDF export 1:1) */}
-                              <div
-                                data-year-stamp={page.year}
-                                style={{
-                                  position: 'absolute',
-                                  left: '2435px',
-                                  top: '52px',
-                                  width: '365px',
-                                  height: '76px',
-                                  zIndex: 12,
-                                  pointerEvents: 'none',
-                                }}
-                                className="rounded-[8px] bg-slate-50 border-[2.2px] border-blue-700 overflow-hidden flex items-center justify-center shadow-xs"
-                              >
-                                <div className="absolute left-0 top-0 bottom-0 w-[8px] bg-blue-600" />
-                                <div className="pl-[8px] text-center leading-tight">
-                                  <div className="text-[21px] font-black text-slate-900 tracking-tight">
-                                    TAHUN {page.year} &nbsp;•&nbsp; Hal {page.pageIndex} / {page.totalPages}
-                                  </div>
-                                  <div className="text-[14.5px] font-bold text-blue-700 mt-[2px]">
-                                    {page.locationCount} Kotak &nbsp;•&nbsp; {page.totalJobs} Pekerjaan
-                                  </div>
-                                </div>
-                              </div>
-
                               {/* 2. Radar Glow Beacons (Exclusive to Year Y) */}
                               {showRadar &&
                                 page.cards.map((card) => {
@@ -1377,79 +1352,6 @@ export default function PdfExportModal({
           </div>
         </div>
 
-        {/* ========================================================
-            MODAL FOOTER SUMMARY & ACTION BAR
-            ======================================================== */}
-        <div className="px-3 sm:px-5 py-2.5 bg-slate-900 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 shrink-0 gap-2">
-          <div className="flex items-center space-x-1.5 text-[10px] sm:text-xs text-slate-400 w-full sm:w-auto justify-center sm:justify-start overflow-hidden truncate">
-            <span className="font-mono text-slate-300 font-bold shrink-0">Model 4:</span>
-            <span className="truncate">3.275 × 1.835 px</span>
-            <span>•</span>
-            <span className="text-emerald-400 font-bold shrink-0">600 DPI Ultra HD</span>
-            {activePage && activePage.customCount > 0 && (
-              <>
-                <span>•</span>
-                <span className="text-amber-400 font-bold shrink-0">
-                  {activePage.year}: {activePage.customCount} disesuaikan
-                </span>
-              </>
-            )}
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 w-full sm:w-auto sm:flex sm:items-center sm:gap-2">
-            <button
-              onClick={handlePrintPdf}
-              disabled={isExporting || noYearSelected}
-              className="h-9 w-full sm:w-32 flex items-center justify-center gap-1.5 px-2 sm:px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] sm:text-xs font-bold transition cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
-              title="Cetak seluruh halaman tahun terpilih via Browser Print"
-            >
-              <Printer className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-              <span className="truncate">Cetak</span>
-            </button>
-
-            <button
-              onClick={() => handleDownloadPng(activePage)}
-              disabled={isExporting || !activePage}
-              className="h-9 w-full sm:w-40 flex items-center justify-center gap-1.5 px-2 sm:px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] sm:text-xs font-bold transition cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
-              title={
-                activePage
-                  ? `Download Gambar Ultra HD Tahun ${activePage.year} (PNG 600 DPI)`
-                  : 'Pilih minimal 1 tahun terlebih dahulu'
-              }
-            >
-              <ImageIcon className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-              <span className="truncate">
-                PNG HD ({activePage ? activePage.year : '-'})
-              </span>
-            </button>
-
-            <button
-              onClick={handleDownloadPdf}
-              disabled={isExporting || noYearSelected}
-              data-export-pdf-footer-btn="true"
-              className="h-9 w-full sm:w-44 flex items-center justify-center gap-1.5 px-2 sm:px-3 rounded-xl bg-red-600 hover:bg-red-500 text-white border border-red-500 font-extrabold text-[11px] sm:text-xs transition cursor-pointer shadow-md shadow-red-900/30 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-              title={
-                noYearSelected
-                  ? 'Pilih minimal 1 tahun terlebih dahulu'
-                  : `Download Dokumen PDF (${selectedYearsSorted.length} Halaman)`
-              }
-            >
-              {isExporting ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span className="truncate">Proses...</span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">
-                    Download PDF ({selectedYearsSorted.length} Hal)
-                  </span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );

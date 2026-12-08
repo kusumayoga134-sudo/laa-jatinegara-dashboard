@@ -1174,62 +1174,6 @@ export function resolveSafeExportScale(requestedScale = 3.0) {
 }
 
 /**
- * Draw crisp CAD year & page identity stamp in the verified top-header white gap
- * (X = 2435..2800, Y = 52..128 — safely between Map Title and KAI Logo)
- */
-function drawYearStampBadge(ctx, yearMeta, safeScale) {
-  if (!yearMeta || !yearMeta.year) return;
-
-  const boxX = 2435 * safeScale;
-  const boxY = 52 * safeScale;
-  const boxW = 365 * safeScale;
-  const boxH = 76 * safeScale;
-  const radius = 8 * safeScale;
-
-  ctx.save();
-  ctx.fillStyle = '#f8fafc';
-  roundRect(ctx, boxX, boxY, boxW, boxH, radius);
-  ctx.fill();
-
-  ctx.strokeStyle = '#1d4ed8';
-  ctx.lineWidth = 2.2 * safeScale;
-  roundRect(ctx, boxX, boxY, boxW, boxH, radius);
-  ctx.stroke();
-
-  // Blue left accent strip
-  ctx.save();
-  roundRect(ctx, boxX, boxY, boxW, boxH, radius);
-  ctx.clip();
-  ctx.fillStyle = '#2563eb';
-  ctx.fillRect(boxX, boxY, 8 * safeScale, boxH);
-  ctx.restore();
-
-  const textCenterX = boxX + (boxW + 8 * safeScale) / 2;
-  const pageText =
-    yearMeta.pageIndex && yearMeta.totalPages
-      ? `TAHUN ${yearMeta.year}  •  Hal ${yearMeta.pageIndex} / ${yearMeta.totalPages}`
-      : `TAHUN ${yearMeta.year}`;
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#0f172a';
-  ctx.font = `900 ${21 * safeScale}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-  ctx.fillText(pageText, textCenterX, boxY + 29 * safeScale);
-
-  if (yearMeta.locationCount != null && yearMeta.jobCount != null) {
-    ctx.fillStyle = '#1d4ed8';
-    ctx.font = `700 ${14.5 * safeScale}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-    ctx.fillText(
-      `${yearMeta.locationCount} Kotak  •  ${yearMeta.jobCount} Pekerjaan`,
-      textCenterX,
-      boxY + 55 * safeScale
-    );
-  }
-
-  ctx.restore();
-}
-
-/**
  * Generate Ultra HD Canvas from CAD base map + radar dots + callout cards
  * Uses Native AutoCAD Model 4 Canvas (3275 x 1835 px) scaled by `scale` (e.g. 3.0 = 9825 x 5505 px)
  */
@@ -1239,7 +1183,6 @@ export async function renderUltraHdCanvas({
   showRadar = true,
   scale = 3.0, // 3.0 scale gives 9825 x 5505 px (True Ultra HD 600 DPI)
   customCardPositions = {},
-  yearMeta = null,
   preloadedBaseImg = null,
 }) {
   const { CANVAS_W, CANVAS_H } = VIRTUAL_CANVAS;
@@ -1280,11 +1223,6 @@ export async function renderUltraHdCanvas({
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 2 * safeScale;
   ctx.strokeRect(0, 0, totalWidth, totalHeight);
-
-  // Draw Year & Page Stamp in safe header white space (if multi-year/year-filtered export)
-  if (yearMeta) {
-    drawYearStampBadge(ctx, yearMeta, safeScale);
-  }
 
   // Calculate layout of callout cards
   const preparedCards = computeCalloutLayout({
