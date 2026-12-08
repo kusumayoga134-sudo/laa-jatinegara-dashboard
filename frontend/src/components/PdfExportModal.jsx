@@ -5,9 +5,7 @@ import {
   Download,
   Image as ImageIcon,
   X,
-  ZoomIn,
-  ZoomOut,
-  RotateCcw,
+  Lock,
   CheckCircle2,
   Sparkles,
   Info,
@@ -75,13 +73,9 @@ export default function PdfExportModal({
   const pagePaperRefs = useRef({});
   const pageBlockRefs = useRef({});
 
-  // Preview Stage Zoom (100% - 1500%) & Scroll Container Measurements
-  const [previewZoom, setPreviewZoom] = useState(1);
-  const [isPanningScroll, setIsPanningScroll] = useState(false);
-  const panStartRef = useRef({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 });
+  // Fixed Fit-to-Width Stage Measurement (strictly locked vertically, 0 horizontal overflow)
   const previewContainerRef = useRef(null);
-  const [containerDim, setContainerDim] = useState({ width: 1120, height: 680 });
-  const pinchRef = useRef({ distance: 0, initialZoom: 1 });
+  const [availWidth, setAvailWidth] = useState(1060);
 
   // Reset & initialize default all-years selection whenever modal opens
   useEffect(() => {
@@ -163,34 +157,41 @@ export default function PdfExportModal({
     }
   }, [selectedYearsSorted, activeYear]);
 
-  // Measure right preview viewport dimensions for responsive fit-to-width scale
+  // Measure clean inner width of right preview viewport via ResizeObserver for exact Fit-to-Width
   useEffect(() => {
     if (!isOpen) return;
-    const updateDim = () => {
-      if (previewContainerRef.current) {
-        const { clientWidth, clientHeight } = previewContainerRef.current;
-        if (clientWidth > 100 && clientHeight > 100) {
-          setContainerDim({ width: clientWidth, height: clientHeight });
-        }
-      }
+    const el = previewContainerRef.current;
+    if (!el) return;
+
+    const measureInnerWidth = () => {
+      const style = window.getComputedStyle(el);
+      const padL = parseFloat(style.paddingLeft) || 0;
+      const padR = parseFloat(style.paddingRight) || 0;
+      // Deduct container padding + paper wrapper border/padding (2px border + 16..24px wrapper padding + 4px safety)
+      const wrapperExtra = el.clientWidth < 640 ? 22 : 30;
+      const cleanW = Math.max(220, Math.floor(el.clientWidth - padL - padR - wrapperExtra));
+      setAvailWidth(cleanW);
+      if (el.scrollLeft !== 0) el.scrollLeft = 0;
     };
-    updateDim();
-    const timer = setTimeout(updateDim, 60);
-    window.addEventListener('resize', updateDim);
+
+    measureInnerWidth();
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measureInnerWidth);
+      ro.observe(el);
+    }
+    window.addEventListener('resize', measureInnerWidth);
+    const timer = setTimeout(measureInnerWidth, 60);
+
     return () => {
       clearTimeout(timer);
-      window.removeEventListener('resize', updateDim);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', measureInnerWidth);
     };
   }, [isOpen]);
 
-  // Fit scale: comfortably fits a 3275 x 1835 CAD page inside the right preview stage
-  const fitScale = useMemo(() => {
-    const padW = Math.max(240, containerDim.width - 48);
-    const padH = Math.max(200, containerDim.height - 90);
-    return Math.min(padW / CANVAS_W, padH / CANVAS_H);
-  }, [containerDim, CANVAS_W, CANVAS_H]);
-
-  const currentScale = fitScale * previewZoom;
+  // Fit-to-Width locked 100%: exact Format Asli CAD aspect ratio (3275 / 1835), never exceeds container width
+  const currentScale = useMemo(() => availWidth / CANVAS_W, [availWidth, CANVAS_W]);
 
   // Compute independent per-year data + non-colliding callout layouts
   const pagesData = useMemo(() => {
@@ -257,9 +258,16 @@ export default function PdfExportModal({
   }, []);
 
   // Automatically highlight the page currently closest to the preview viewport center
+  // and strictly lock horizontal scrollLeft = 0 at all times
   const handlePreviewScroll = useCallback(() => {
     const container = previewContainerRef.current;
-    if (!container || pagesData.length === 0) return;
+    if (!container) return;
+
+    if (container.scrollLeft !== 0) {
+      container.scrollLeft = 0;
+    }
+
+    if (pagesData.length === 0) return;
 
     const cRect = container.getBoundingClientRect();
     const targetY = cRect.top + cRect.height * 0.35;
@@ -283,57 +291,27 @@ export default function PdfExportModal({
     }
   }, [pagesData, activeYear]);
 
-  // Minimum & Maximum Preview Zoom (100% - 1500%)
-  const MIN_PREVIEW_ZOOM = 1.0;
-  const MAX_PREVIEW_ZOOM = 15.0;
-
-  // Ctrl+Wheel Zoom (plain Wheel scrolls vertical pages naturally!)
+  // Strictly block horizontal trackpad/Shift+Scroll and Ctrl+Scroll zoom on preview container
   useEffect(() => {
     const container = previewContainerRef.current;
     if (!container || !isOpen) return;
 
     const handleWheel = (e) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      const zoomDelta =
-        e.deltaY < 0
-          ? previewZoom >= 3.0
-            ? 0.5
-            : 0.2
-          : previewZoom > 3.0
-          ? -0.5
-          : -0.2;
-
-      setPreviewZoom((prevZoom) => {
-        const nextZoom = Math.min(Math.max(prevZoom + zoomDelta, MIN_PREVIEW_ZOOM), MAX_PREVIEW_ZOOM);
-        return parseFloat(nextZoom.toFixed(2));
-      });
+      if (container.scrollLeft !== 0) {
+        container.scrollLeft = 0;
+      }
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+        e.preventDefault();
+        return;
+      }
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {
+        e.preventDefault();
+      }
     };
 
     container.addEventListener('wheel', handleWheel, { passive: false });
     return () => container.removeEventListener('wheel', handleWheel);
-  }, [isOpen, previewZoom]);
-
-  const handleZoomIn = () =>
-    setPreviewZoom((z) => {
-      const step = z >= 4.0 ? 1.0 : z >= 2.0 ? 0.5 : 0.25;
-      return Math.min(parseFloat((z + step).toFixed(2)), MAX_PREVIEW_ZOOM);
-    });
-
-  const handleZoomOut = () =>
-    setPreviewZoom((z) => {
-      const step = z > 4.0 ? 1.0 : z > 2.0 ? 0.5 : 0.25;
-      return Math.max(parseFloat((z - step).toFixed(2)), MIN_PREVIEW_ZOOM);
-    });
-
-  const handleResetZoom = () => {
-    setPreviewZoom(1);
-    if (previewContainerRef.current) {
-      previewContainerRef.current.scrollTo({ left: 0, behavior: 'smooth' });
-    }
-  };
+  }, [isOpen]);
 
   // ========================================================
   // UNIFIED POINTER EVENTS CALLOUT DRAG-AND-DROP (PER-YEAR ISOLATED)
@@ -476,69 +454,7 @@ export default function PdfExportModal({
     };
   }, [draggingCard, CANVAS_W, CANVAS_H]);
 
-  // Panning stage by dragging background when zoomed in
-  const handleStageMouseDown = (e) => {
-    if (e.button !== 0 || previewZoom <= 1) return;
-    if (e.target.closest('[data-callout-card]') || e.target.closest('button')) return;
-    const container = previewContainerRef.current;
-    if (!container) return;
-    setIsPanningScroll(true);
-    panStartRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      scrollLeft: container.scrollLeft,
-      scrollTop: container.scrollTop,
-    };
-  };
-
-  const handleStageMouseMove = (e) => {
-    if (!isPanningScroll || !previewContainerRef.current) return;
-    const dx = e.clientX - panStartRef.current.x;
-    const dy = e.clientY - panStartRef.current.y;
-    previewContainerRef.current.scrollLeft = panStartRef.current.scrollLeft - dx;
-    previewContainerRef.current.scrollTop = panStartRef.current.scrollTop - dy;
-  };
-
-  const handleStageMouseUp = () => {
-    if (isPanningScroll) setIsPanningScroll(false);
-  };
-
-  useEffect(() => {
-    if (!isPanningScroll) return;
-    const onWinUp = () => setIsPanningScroll(false);
-    window.addEventListener('mouseup', onWinUp);
-    return () => window.removeEventListener('mouseup', onWinUp);
-  }, [isPanningScroll]);
-
-  // Two-finger pinch zoom on touch devices
-  const handleTouchStart = (e) => {
-    if (e.touches.length === 2) {
-      const dist = Math.hypot(
-        e.touches[0].clientX - e.touches[1].clientX,
-        e.touches[0].clientY - e.touches[1].clientY
-      );
-      pinchRef.current = { distance: dist, initialZoom: previewZoom };
-    }
-  };
-
-  const handleTouchMove = (e) => {
-    if (draggingCard) return;
-    if (e.touches.length === 2 && pinchRef.current.distance > 0) {
-      const dist = Math.hypot(
-        e.touches[0].clientX - e.touches[1].clientX,
-        e.touches[0].clientY - e.touches[1].clientY
-      );
-      const nextZoom = Math.min(
-        Math.max(pinchRef.current.initialZoom * (dist / pinchRef.current.distance), MIN_PREVIEW_ZOOM),
-        MAX_PREVIEW_ZOOM
-      );
-      setPreviewZoom(parseFloat(nextZoom.toFixed(2)));
-    }
-  };
-
-  const handleTouchEnd = () => {
-    pinchRef.current = { distance: 0, initialZoom: 1 };
-  };
+  // All drag positioning stays clamped inside [0, CANVAS_W] x [0, CANVAS_H]
 
   // Export Multi-Page PDF Handler
   const handleDownloadPdf = async () => {
@@ -670,8 +586,14 @@ export default function PdfExportModal({
     yearSummaryList.length > 0 && selectedYearsSorted.length === yearSummaryList.length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col w-full max-w-[1620px] h-[96vh] max-h-[1000px] overflow-hidden text-slate-100">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200 overflow-x-hidden"
+      style={{ overscrollBehaviorX: 'none', touchAction: 'pan-y' }}
+    >
+      <div
+        className="bg-slate-900 border border-slate-700/80 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col w-full max-w-[1620px] h-[96vh] max-h-[1000px] overflow-hidden overflow-x-hidden text-slate-100"
+        style={{ overscrollBehaviorX: 'none', touchAction: 'pan-y' }}
+      >
 
         {/* ========================================================
             MODAL HEADER BAR
@@ -929,33 +851,14 @@ export default function PdfExportModal({
           </div>
 
           <div className="flex items-center justify-end gap-2 w-full md:w-auto">
-            <div className="flex items-center space-x-0.5 sm:space-x-1 bg-slate-800/80 rounded-xl p-0.5 sm:p-1 border border-slate-700/80 shrink-0">
-              <button
-                onClick={handleZoomOut}
-                disabled={previewZoom <= MIN_PREVIEW_ZOOM}
-                className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white transition disabled:opacity-40 cursor-pointer"
-                title="Perkecil Preview"
-              >
-                <ZoomOut className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              </button>
-              <span className="text-[10px] sm:text-[11px] font-mono font-bold px-1 text-slate-300 min-w-9 text-center">
-                {Math.round(previewZoom * 100)}%
-              </span>
-              <button
-                onClick={handleZoomIn}
-                disabled={previewZoom >= MAX_PREVIEW_ZOOM}
-                className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white transition disabled:opacity-40 cursor-pointer"
-                title="Perbesar Preview (hingga 1500%)"
-              >
-                <ZoomIn className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              </button>
-              <button
-                onClick={handleResetZoom}
-                className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
-                title="Reset Zoom 100%"
-              >
-                <RotateCcw className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              </button>
+            <div
+              data-fit-width-badge="true"
+              className="inline-flex items-center gap-1.5 bg-slate-800/80 rounded-xl px-2.5 py-1 border border-slate-700/80 shrink-0 text-[10.5px] sm:text-[11px] font-bold text-slate-300"
+              title="Skala lembar dikunci Fit-to-Width 100% agar tidak bergeser ke samping"
+            >
+              <Lock className="w-3 h-3 text-blue-400 shrink-0" />
+              <span className="font-mono text-white">100%</span>
+              <span className="text-slate-400">Fit-to-Width</span>
             </div>
           </div>
         </div>
@@ -965,10 +868,11 @@ export default function PdfExportModal({
             ======================================================== */}
         <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
 
-          {/* LEFT SIDEBAR: URUTAN HALAMAN PDF */}
+          {/* LEFT SIDEBAR: URUTAN HALAMAN PDF (Scroll Vertikal Terkunci) */}
           <aside
             data-pdf-sidebar="true"
-            className="w-full md:w-56 lg:w-64 bg-slate-900/95 border-b md:border-b-0 md:border-r border-slate-800 flex flex-col shrink-0 max-h-36 md:max-h-none overflow-hidden"
+            className="w-full md:w-56 lg:w-64 bg-slate-900/95 border-b md:border-b-0 md:border-r border-slate-800 flex flex-col shrink-0 max-h-40 md:max-h-none overflow-hidden overflow-x-hidden"
+            style={{ overscrollBehaviorX: 'none', touchAction: 'pan-y' }}
           >
             <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between shrink-0">
               <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-300">
@@ -979,9 +883,13 @@ export default function PdfExportModal({
               </span>
             </div>
 
-            <div className="flex-1 overflow-x-auto md:overflow-x-hidden md:overflow-y-auto p-2 flex flex-row md:flex-col gap-2">
+            <div
+              data-pdf-sidebar-scroll="true"
+              className="flex-1 overflow-x-hidden overflow-y-auto p-2 grid grid-cols-2 sm:grid-cols-3 md:flex md:flex-col gap-2"
+              style={{ overflowX: 'hidden', overflowY: 'auto', overscrollBehaviorX: 'none', touchAction: 'pan-y' }}
+            >
               {pagesData.length === 0 ? (
-                <div className="text-[11px] text-slate-500 text-center py-4 px-2 w-full">
+                <div className="text-[11px] text-slate-500 text-center py-4 px-2 w-full col-span-full">
                   Belum ada tahun dipilih
                 </div>
               ) : (
@@ -993,7 +901,7 @@ export default function PdfExportModal({
                       type="button"
                       data-sidebar-page={page.year}
                       onClick={() => handleFocusYearPage(page.year)}
-                      className={`group shrink-0 w-44 md:w-full text-left rounded-xl p-1.5 border transition cursor-pointer ${
+                      className={`group w-full min-w-0 text-left rounded-xl p-1.5 border transition cursor-pointer ${
                         isActive
                           ? 'bg-blue-950/40 border-blue-500 ring-2 ring-blue-500/30 shadow-md'
                           : 'bg-slate-800/60 border-slate-700/80 hover:border-slate-500 hover:bg-slate-800'
@@ -1065,29 +973,19 @@ export default function PdfExportModal({
             </div>
           </aside>
 
-          {/* RIGHT WORKSPACE: MULTI-PAGE VERTICAL SCROLLABLE PREVIEW */}
-          <div className="flex-1 min-w-0 min-h-0 relative bg-slate-950 flex flex-col">
+          {/* RIGHT WORKSPACE: MULTI-PAGE VERTICAL-ONLY FIT-TO-WIDTH PREVIEW */}
+          <div className="flex-1 min-w-0 min-h-0 relative bg-slate-950 flex flex-col overflow-x-hidden">
             <div
               ref={previewContainerRef}
               data-pdf-preview-scroll="true"
               onScroll={handlePreviewScroll}
-              onMouseDown={handleStageMouseDown}
-              onMouseMove={handleStageMouseMove}
-              onMouseUp={handleStageMouseUp}
-              onMouseLeave={handleStageMouseUp}
-              onTouchStart={handleTouchStart}
-              onTouchMove={handleTouchMove}
-              onTouchEnd={handleTouchEnd}
-              onTouchCancel={handleTouchEnd}
-              className="flex-1 overflow-auto p-3 sm:p-5 select-none"
+              className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-5 select-none"
               style={{
-                cursor: draggingCard
-                  ? 'grabbing'
-                  : previewZoom > 1
-                  ? isPanningScroll
-                    ? 'grabbing'
-                    : 'grab'
-                  : 'default',
+                overflowX: 'hidden',
+                overflowY: 'auto',
+                overscrollBehaviorX: 'none',
+                touchAction: 'pan-y',
+                cursor: draggingCard ? 'grabbing' : 'default',
               }}
             >
               {noYearSelected ? (
@@ -1110,10 +1008,10 @@ export default function PdfExportModal({
                   </button>
                 </div>
               ) : (
-                <div className="flex flex-col items-center gap-6 pb-12 min-w-max mx-auto">
+                <div className="w-full max-w-full flex flex-col items-center gap-6 pb-12">
                   {pagesData.map((page) => {
                     const isActive = activePage?.year === page.year;
-                    const scaledW = Math.round(CANVAS_W * currentScale);
+                    const scaledW = Math.floor(CANVAS_W * currentScale);
                     const scaledH = Math.round(CANVAS_H * currentScale);
 
                     return (
@@ -1125,7 +1023,7 @@ export default function PdfExportModal({
                           pageBlockRefs.current[page.year] = el;
                         }}
                         onClick={() => setActiveYear(page.year)}
-                        className={`rounded-xl bg-slate-900/90 border transition-colors shadow-2xl overflow-hidden ${
+                        className={`w-full max-w-full rounded-xl bg-slate-900/90 border transition-colors shadow-2xl overflow-hidden ${
                           isActive
                             ? 'border-blue-500/80 ring-2 ring-blue-500/20'
                             : 'border-slate-700/80 hover:border-slate-600'
@@ -1438,7 +1336,7 @@ export default function PdfExportModal({
               <div className="hidden sm:flex absolute bottom-3 left-4 bg-slate-900/90 backdrop-blur-md border border-slate-800 text-[11px] text-slate-300 px-3 py-1 rounded-full shadow-lg items-center gap-2 pointer-events-none">
                 <Info className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                 <span>
-                  Halaman aktif: <strong className="text-white">Tahun {activePage.year}</strong> ({activePage.locationCount} kotak / {activePage.totalJobs} pekerjaan) • Geser kotak callout per tahun • Ctrl+Scroll / tombol Zoom.
+                  Halaman aktif: <strong className="text-white">Tahun {activePage.year}</strong> ({activePage.locationCount} kotak / {activePage.totalJobs} pekerjaan) • Geser kotak callout tersimpan otomatis ke Neon • Scroll atas-bawah.
                 </span>
               </div>
             )}
