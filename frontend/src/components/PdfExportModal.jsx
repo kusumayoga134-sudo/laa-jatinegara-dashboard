@@ -5,7 +5,9 @@ import {
   Download,
   Image as ImageIcon,
   X,
-  Lock,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
   CheckCircle2,
   Sparkles,
   Info,
@@ -73,9 +75,20 @@ export default function PdfExportModal({
   const pagePaperRefs = useRef({});
   const pageBlockRefs = useRef({});
 
-  // Fixed Fit-to-Width Stage Measurement (strictly locked vertically, 0 horizontal overflow)
+  // Fixed Fit-to-Width Stage Measurement (strictly locked outer frame, 0 horizontal overflow)
   const previewContainerRef = useRef(null);
   const [availWidth, setAvailWidth] = useState(1060);
+  const pageViewportRefs = useRef({});
+  const activeYearRef = useRef(activeYear);
+  activeYearRef.current = activeYear;
+
+  // Per-year Zoom (100% - 1500%) & Pan state: { [year]: { zoom, panX, panY } }
+  const MIN_PREVIEW_ZOOM = 1.0;
+  const MAX_PREVIEW_ZOOM = 15.0;
+  const [viewByYear, setViewByYear] = useState({});
+  const [panningYear, setPanningYear] = useState(null);
+  const panDragRef = useRef(null);
+  const pinchRef = useRef({ year: null, distance: 0, initialZoom: 1, initialPanX: 0, initialPanY: 0, midX: 0, midY: 0 });
 
   // Reset & initialize default all-years selection whenever modal opens
   useEffect(() => {
@@ -190,8 +203,39 @@ export default function PdfExportModal({
     };
   }, [isOpen]);
 
-  // Fit-to-Width locked 100%: exact Format Asli CAD aspect ratio (3275 / 1835), never exceeds container width
-  const currentScale = useMemo(() => availWidth / CANVAS_W, [availWidth, CANVAS_W]);
+  // Fit-to-Width base scale: outer frame stays fixed at viewportW x viewportH with 0 horizontal overflow
+  const fitScale = useMemo(() => availWidth / CANVAS_W, [availWidth, CANVAS_W]);
+  const viewportW = useMemo(() => Math.floor(CANVAS_W * fitScale), [CANVAS_W, fitScale]);
+  const viewportH = useMemo(() => Math.round(CANVAS_H * fitScale), [CANVAS_H, fitScale]);
+
+  const clampPan = useCallback((panX, panY, zoom, vw, vh) => {
+    if (zoom <= MIN_PREVIEW_ZOOM) return { panX: 0, panY: 0 };
+    const minX = Math.min(0, vw * (1 - zoom));
+    const minY = Math.min(0, vh * (1 - zoom));
+    return {
+      panX: Math.max(minX, Math.min(0, Math.round(panX))),
+      panY: Math.max(minY, Math.min(0, Math.round(panY))),
+    };
+  }, [MIN_PREVIEW_ZOOM]);
+
+  const getViewForYear = useCallback(
+    (year) => viewByYear[year] || { zoom: MIN_PREVIEW_ZOOM, panX: 0, panY: 0 },
+    [viewByYear, MIN_PREVIEW_ZOOM]
+  );
+
+  // Re-clamp all zoomed pan offsets whenever container resizes
+  useEffect(() => {
+    setViewByYear((prev) => {
+      let changed = false;
+      const next = {};
+      Object.entries(prev).forEach(([yKey, v]) => {
+        const clamped = clampPan(v.panX, v.panY, v.zoom, viewportW, viewportH);
+        if (clamped.panX !== v.panX || clamped.panY !== v.panY) changed = true;
+        next[yKey] = { zoom: v.zoom, ...clamped };
+      });
+      return changed ? next : prev;
+    });
+  }, [viewportW, viewportH, clampPan]);
 
   // Compute independent per-year data + non-colliding callout layouts
   const pagesData = useMemo(() => {
@@ -291,7 +335,66 @@ export default function PdfExportModal({
     }
   }, [pagesData, activeYear]);
 
-  // Strictly block horizontal trackpad/Shift+Scroll and Ctrl+Scroll zoom on preview container
+  // Apply cursor-centered or frame-centered zoom for a specific year sheet
+  const applyZoomForYear = useCallback(
+    (year, computeNextZoom, focalX = viewportW / 2, focalY = viewportH / 2) => {
+      if (!year) return;
+      setViewByYear((prev) => {
+        const cur = prev[year] || { zoom: MIN_PREVIEW_ZOOM, panX: 0, panY: 0 };
+        const rawNext = typeof computeNextZoom === 'function' ? computeNextZoom(cur.zoom) : computeNextZoom;
+        const nextZoom = Math.min(Math.max(parseFloat(Number(rawNext).toFixed(2)), MIN_PREVIEW_ZOOM), MAX_PREVIEW_ZOOM);
+        if (nextZoom === cur.zoom && nextZoom > MIN_PREVIEW_ZOOM) return prev;
+
+        if (nextZoom <= MIN_PREVIEW_ZOOM) {
+          return {
+            ...prev,
+            [year]: { zoom: MIN_PREVIEW_ZOOM, panX: 0, panY: 0 },
+          };
+        }
+
+        const ratio = nextZoom / cur.zoom;
+        const rawPanX = focalX - (focalX - cur.panX) * ratio;
+        const rawPanY = focalY - (focalY - cur.panY) * ratio;
+        const clamped = clampPan(rawPanX, rawPanY, nextZoom, viewportW, viewportH);
+
+        return {
+          ...prev,
+          [year]: { zoom: nextZoom, ...clamped },
+        };
+      });
+    },
+    [viewportW, viewportH, MIN_PREVIEW_ZOOM, MAX_PREVIEW_ZOOM, clampPan]
+  );
+
+  // Toolbar Zoom controls linked to the active year page
+  const handleZoomIn = () => {
+    const targetYear = activePage?.year;
+    if (!targetYear) return;
+    applyZoomForYear(targetYear, (z) => {
+      const step = z >= 4.0 ? 1.0 : z >= 2.0 ? 0.5 : 0.25;
+      return z + step;
+    });
+  };
+
+  const handleZoomOut = () => {
+    const targetYear = activePage?.year;
+    if (!targetYear) return;
+    applyZoomForYear(targetYear, (z) => {
+      const step = z > 4.0 ? 1.0 : z > 2.0 ? 0.5 : 0.25;
+      return z - step;
+    });
+  };
+
+  const handleResetZoom = () => {
+    const targetYear = activePage?.year;
+    if (!targetYear) return;
+    setViewByYear((prev) => ({
+      ...prev,
+      [targetYear]: { zoom: MIN_PREVIEW_ZOOM, panX: 0, panY: 0 },
+    }));
+  };
+
+  // Block outer horizontal scroll & handle Ctrl+Scroll cursor-centered zoom inside hovered page viewport
   useEffect(() => {
     const container = previewContainerRef.current;
     if (!container || !isOpen) return;
@@ -300,7 +403,27 @@ export default function PdfExportModal({
       if (container.scrollLeft !== 0) {
         container.scrollLeft = 0;
       }
-      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+
+        const vpEl = e.target.closest?.('[data-year-viewport]');
+        const targetYear = vpEl?.getAttribute('data-year-viewport') || activeYearRef.current;
+        if (!targetYear) return;
+
+        setActiveYear(targetYear);
+        const targetVp = vpEl || pageViewportRefs.current[targetYear];
+        const rect = targetVp?.getBoundingClientRect();
+        const focalX = rect ? e.clientX - rect.left : viewportW / 2;
+        const focalY = rect ? e.clientY - rect.top : viewportH / 2;
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+
+        applyZoomForYear(targetYear, (z) => z * factor, focalX, focalY);
+        return;
+      }
+
+      if (e.shiftKey) {
         e.preventDefault();
         return;
       }
@@ -311,7 +434,7 @@ export default function PdfExportModal({
 
     container.addEventListener('wheel', handleWheel, { passive: false });
     return () => container.removeEventListener('wheel', handleWheel);
-  }, [isOpen]);
+  }, [isOpen, viewportW, viewportH, applyZoomForYear]);
 
   // ========================================================
   // UNIFIED POINTER EVENTS CALLOUT DRAG-AND-DROP (PER-YEAR ISOLATED)
@@ -323,8 +446,9 @@ export default function PdfExportModal({
 
     setActiveYear(pageYear);
 
+    const activeView = getViewForYear(pageYear);
     const rect = pagePaperRefs.current[pageYear]?.getBoundingClientRect();
-    const actualScale = rect && rect.width > 0 ? rect.width / CANVAS_W : currentScale;
+    const actualScale = rect && rect.width > 0 ? rect.width / CANVAS_W : fitScale * activeView.zoom;
 
     const target = e.currentTarget;
     try {
@@ -454,7 +578,145 @@ export default function PdfExportModal({
     };
   }, [draggingCard, CANVAS_W, CANVAS_H]);
 
-  // All drag positioning stays clamped inside [0, CANVAS_W] x [0, CANVAS_H]
+  // ========================================================
+  // PER-PAGE POINTER EVENTS MAP PANNING & PINCH-TO-ZOOM (when zoom > 100%)
+  // ========================================================
+  const handleViewportPointerDown = (e, pageYear) => {
+    if (e.target.closest('[data-callout-card]')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    setActiveYear(pageYear);
+    const view = getViewForYear(pageYear);
+    if (view.zoom <= MIN_PREVIEW_ZOOM) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const target = e.currentTarget;
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {}
+
+    panDragRef.current = {
+      year: pageYear,
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPanX: view.panX,
+      startPanY: view.panY,
+      zoom: view.zoom,
+      targetElement: target,
+    };
+    setPanningYear(pageYear);
+  };
+
+  useEffect(() => {
+    if (!panningYear) return;
+
+    const stopPanning = () => {
+      const pan = panDragRef.current;
+      if (pan?.targetElement && pan.pointerId !== undefined) {
+        try {
+          pan.targetElement.releasePointerCapture(pan.pointerId);
+        } catch {}
+      }
+      panDragRef.current = null;
+      setPanningYear(null);
+    };
+
+    const handlePanMove = (e) => {
+      if (e.pointerType === 'mouse' && e.buttons === 0) {
+        stopPanning();
+        return;
+      }
+      const pan = panDragRef.current;
+      if (!pan) return;
+      e.preventDefault();
+
+      const dx = e.clientX - pan.startClientX;
+      const dy = e.clientY - pan.startClientY;
+      const clamped = clampPan(pan.startPanX + dx, pan.startPanY + dy, pan.zoom, viewportW, viewportH);
+
+      setViewByYear((prev) => ({
+        ...prev,
+        [pan.year]: { zoom: pan.zoom, ...clamped },
+      }));
+    };
+
+    window.addEventListener('pointermove', handlePanMove, { passive: false });
+    window.addEventListener('pointerup', stopPanning);
+    window.addEventListener('pointercancel', stopPanning);
+    window.addEventListener('blur', stopPanning);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePanMove);
+      window.removeEventListener('pointerup', stopPanning);
+      window.removeEventListener('pointercancel', stopPanning);
+      window.removeEventListener('blur', stopPanning);
+    };
+  }, [panningYear, viewportW, viewportH, clampPan]);
+
+  const handleViewportTouchStart = (e, pageYear) => {
+    if (e.touches.length !== 2) return;
+    const dist = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY
+    );
+    const view = getViewForYear(pageYear);
+    pinchRef.current = {
+      year: pageYear,
+      distance: dist,
+      initialZoom: view.zoom,
+      initialPanX: view.panX,
+      initialPanY: view.panY,
+      midX: (e.touches[0].clientX + e.touches[1].clientX) / 2,
+      midY: (e.touches[0].clientY + e.touches[1].clientY) / 2,
+    };
+  };
+
+  const handleViewportTouchMove = (e, pageYear) => {
+    if (draggingCard || e.touches.length !== 2 || pinchRef.current.distance <= 0 || pinchRef.current.year !== pageYear) {
+      return;
+    }
+    e.preventDefault();
+    const vpEl = pageViewportRefs.current[pageYear];
+    const rect = vpEl?.getBoundingClientRect();
+    if (!rect) return;
+
+    const dist = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY
+    );
+    const nextZoom = Math.min(
+      Math.max(parseFloat((pinchRef.current.initialZoom * (dist / pinchRef.current.distance)).toFixed(2)), MIN_PREVIEW_ZOOM),
+      MAX_PREVIEW_ZOOM
+    );
+    const focalX = ((e.touches[0].clientX + e.touches[1].clientX) / 2) - rect.left;
+    const focalY = ((e.touches[0].clientY + e.touches[1].clientY) / 2) - rect.top;
+    const origFocalX = pinchRef.current.midX - rect.left;
+    const origFocalY = pinchRef.current.midY - rect.top;
+    const ratio = nextZoom / pinchRef.current.initialZoom;
+
+    const clamped =
+      nextZoom <= MIN_PREVIEW_ZOOM
+        ? { panX: 0, panY: 0 }
+        : clampPan(
+            focalX - (origFocalX - pinchRef.current.initialPanX) * ratio,
+            focalY - (origFocalY - pinchRef.current.initialPanY) * ratio,
+            nextZoom,
+            viewportW,
+            viewportH
+          );
+
+    setViewByYear((prev) => ({
+      ...prev,
+      [pageYear]: { zoom: nextZoom, ...clamped },
+    }));
+  };
+
+  const handleViewportTouchEnd = () => {
+    pinchRef.current = { year: null, distance: 0, initialZoom: 1, initialPanX: 0, initialPanY: 0, midX: 0, midY: 0 };
+  };
 
   // Export Multi-Page PDF Handler
   const handleDownloadPdf = async () => {
@@ -851,15 +1113,56 @@ export default function PdfExportModal({
           </div>
 
           <div className="flex items-center justify-end gap-2 w-full md:w-auto">
-            <div
-              data-fit-width-badge="true"
-              className="inline-flex items-center gap-1.5 bg-slate-800/80 rounded-xl px-2.5 py-1 border border-slate-700/80 shrink-0 text-[10.5px] sm:text-[11px] font-bold text-slate-300"
-              title="Skala lembar dikunci Fit-to-Width 100% agar tidak bergeser ke samping"
-            >
-              <Lock className="w-3 h-3 text-blue-400 shrink-0" />
-              <span className="font-mono text-white">100%</span>
-              <span className="text-slate-400">Fit-to-Width</span>
-            </div>
+            {(() => {
+              const activeView = activePage ? getViewForYear(activePage.year) : { zoom: MIN_PREVIEW_ZOOM, panX: 0, panY: 0 };
+              const isMinZoom = activeView.zoom <= MIN_PREVIEW_ZOOM;
+              const isMaxZoom = activeView.zoom >= MAX_PREVIEW_ZOOM;
+              const isDefaultView = isMinZoom && activeView.panX === 0 && activeView.panY === 0;
+
+              return (
+                <div
+                  data-zoom-controls="true"
+                  className="flex items-center space-x-0.5 sm:space-x-1 bg-slate-800/80 rounded-xl p-0.5 sm:p-1 border border-slate-700/80 shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-zoom-out-btn="true"
+                    onClick={handleZoomOut}
+                    disabled={!activePage || isMinZoom}
+                    className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    title="Perkecil Peta (-) [Min 100%]"
+                  >
+                    <ZoomOut className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                  </button>
+                  <span
+                    data-zoom-percent="true"
+                    className="text-[10px] sm:text-[11px] font-mono font-bold px-1.5 text-slate-200 min-w-11 text-center"
+                  >
+                    {Math.round(activeView.zoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    data-zoom-in-btn="true"
+                    onClick={handleZoomIn}
+                    disabled={!activePage || isMaxZoom}
+                    className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    title="Perbesar Peta (+) [Maks 1500%]"
+                  >
+                    <ZoomIn className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-zoom-reset-btn="true"
+                    onClick={handleResetZoom}
+                    disabled={!activePage || isDefaultView}
+                    className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    title="Reset Zoom & Posisi Peta (100%)"
+                  >
+                    <RotateCcw className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -1011,8 +1314,10 @@ export default function PdfExportModal({
                 <div className="w-full max-w-full flex flex-col items-center gap-6 pb-12">
                   {pagesData.map((page) => {
                     const isActive = activePage?.year === page.year;
-                    const scaledW = Math.floor(CANVAS_W * currentScale);
-                    const scaledH = Math.round(CANVAS_H * currentScale);
+                    const pageView = getViewForYear(page.year);
+                    const totalPageScale = fitScale * pageView.zoom;
+                    const isZoomed = pageView.zoom > MIN_PREVIEW_ZOOM;
+                    const isPanningThis = panningYear === page.year;
 
                     return (
                       <section
@@ -1068,15 +1373,34 @@ export default function PdfExportModal({
                           </div>
                         </div>
 
-                        {/* Scaled Native CAD Paper Wrapper */}
+                        {/* Fixed Outer Fit-to-Width Viewport Frame (Zoom & Pan happen strictly inside) */}
                         <div className="p-2 sm:p-3 bg-slate-950/60 flex justify-center">
                           <div
+                            ref={(el) => {
+                              pageViewportRefs.current[page.year] = el;
+                            }}
+                            data-year-viewport={page.year}
+                            onPointerDown={(e) => handleViewportPointerDown(e, page.year)}
+                            onTouchStart={(e) => handleViewportTouchStart(e, page.year)}
+                            onTouchMove={(e) => handleViewportTouchMove(e, page.year)}
+                            onTouchEnd={handleViewportTouchEnd}
+                            onTouchCancel={handleViewportTouchEnd}
                             style={{
-                              width: `${scaledW}px`,
-                              height: `${scaledH}px`,
+                              width: `${viewportW}px`,
+                              height: `${viewportH}px`,
                               position: 'relative',
                               flexShrink: 0,
+                              overflow: 'hidden',
+                              touchAction: isZoomed ? 'none' : 'pan-y',
+                              cursor: draggingCard
+                                ? 'grabbing'
+                                : isPanningThis
+                                ? 'grabbing'
+                                : isZoomed
+                                ? 'grab'
+                                : 'default',
                             }}
+                            className="rounded-sm border border-slate-700/80 bg-white shadow-xl"
                           >
                             <div
                               ref={(el) => {
@@ -1085,10 +1409,11 @@ export default function PdfExportModal({
                               style={{
                                 width: `${CANVAS_W}px`,
                                 height: `${CANVAS_H}px`,
-                                transform: `scale(${currentScale})`,
-                                transformOrigin: 'top left',
+                                transform: `translate3d(${pageView.panX}px, ${pageView.panY}px, 0) scale(${totalPageScale})`,
+                                transformOrigin: '0 0',
+                                willChange: isZoomed ? 'transform' : 'auto',
                               }}
-                              className="bg-white border-2 border-slate-700 relative overflow-hidden shadow-xl"
+                              className="bg-white relative overflow-hidden"
                             >
                               {/* 1. Full 100% Base CAD Map (Never cropped or hidden) */}
                               <img
@@ -1336,7 +1661,7 @@ export default function PdfExportModal({
               <div className="hidden sm:flex absolute bottom-3 left-4 bg-slate-900/90 backdrop-blur-md border border-slate-800 text-[11px] text-slate-300 px-3 py-1 rounded-full shadow-lg items-center gap-2 pointer-events-none">
                 <Info className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                 <span>
-                  Halaman aktif: <strong className="text-white">Tahun {activePage.year}</strong> ({activePage.locationCount} kotak / {activePage.totalJobs} pekerjaan) • Geser kotak callout tersimpan otomatis ke Neon • Scroll atas-bawah.
+                  Halaman aktif: <strong className="text-white">Tahun {activePage.year}</strong> ({activePage.locationCount} kotak / {activePage.totalJobs} pekerjaan) • Ctrl+Scroll / tombol Zoom (100–1500%) • Tarik peta saat zoom • Geser kotak callout tersimpan ke Neon.
                 </span>
               </div>
             )}
