@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, memo } from 'react';
 import {
   FileText,
   Printer,
@@ -36,6 +36,598 @@ import {
   saveCachedCalloutPositions,
 } from '../services/api';
 
+const SidebarPageThumbnail = memo(function SidebarPageThumbnail({
+  page,
+  isActive,
+  showCallouts,
+  onFocusYear,
+}) {
+  const { CANVAS_W, CANVAS_H } = VIRTUAL_CANVAS;
+  return (
+    <button
+      type="button"
+      data-sidebar-page={page.year}
+      onClick={() => onFocusYear(page.year)}
+      className={`group w-full min-w-0 text-left rounded-xl p-1.5 border transition cursor-pointer ${
+        isActive
+          ? 'bg-blue-950/40 border-blue-500 ring-2 ring-blue-500/30 shadow-md'
+          : 'bg-slate-800/60 border-slate-700/80 hover:border-slate-500 hover:bg-slate-800'
+      }`}
+    >
+      {/* Miniature Map + Dots + Callouts Thumbnail */}
+      <div className="relative w-full aspect-[3275/1835] bg-white rounded-md overflow-hidden border border-slate-600/60 mb-1.5 hidden md:block">
+        <img
+          src="/peta-laa-model5-hd.png?v=model5"
+          alt={`Thumbnail Tahun ${page.year}`}
+          className="w-full h-full object-contain pointer-events-none select-none"
+          draggable={false}
+        />
+        <svg
+          viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
+          className="absolute inset-0 w-full h-full pointer-events-none"
+        >
+          {page.cards.map((card) => (
+            <g key={`mini-${page.year}-${card.id}`}>
+              <line
+                x1={card.startX}
+                y1={card.startY}
+                x2={card.radarX}
+                y2={card.radarY}
+                stroke="#dc2626"
+                strokeWidth="8"
+                opacity="0.7"
+              />
+              <circle cx={card.radarX} cy={card.radarY} r="24" fill="#dc2626" />
+              {showCallouts && (
+                <rect
+                  x={card.x}
+                  y={card.y}
+                  width={card.w}
+                  height={Math.max(42, card.h)}
+                  rx="6"
+                  fill="#ffffff"
+                  stroke="#334155"
+                  strokeWidth="7"
+                />
+              )}
+            </g>
+          ))}
+        </svg>
+      </div>
+
+      {/* Sidebar Page Label */}
+      <div className="flex items-center justify-between gap-1 px-0.5">
+        <span
+          className={`text-[11px] font-extrabold leading-tight ${
+            isActive ? 'text-blue-300' : 'text-slate-200'
+          }`}
+        >
+          Hal {page.pageIndex} • {page.year}
+        </span>
+      </div>
+      <div className="text-[10px] font-semibold text-slate-400 px-0.5 truncate">
+        ({page.locationCount} Kotak / {page.totalJobs} Pekerjaan)
+      </div>
+    </button>
+  );
+});
+
+const YearPageSheet = memo(function YearPageSheet({
+  page,
+  isActive,
+  pageView,
+  draggingCardId,
+  isAnyDraggingCard,
+  isPanningThis,
+  isExporting,
+  showCallouts,
+  showRadar,
+  fitScale,
+  viewportW,
+  viewportH,
+  minZoom,
+  scrollContainerRef,
+  registerPageBlockRef,
+  registerPageViewportRef,
+  registerPagePaperRef,
+  onSelectYear,
+  onDownloadPng,
+  onViewportPointerDown,
+  onViewportTouchStart,
+  onViewportTouchMove,
+  onViewportTouchEnd,
+  onCardPointerDown,
+}) {
+  const { CANVAS_W, CANVAS_H } = VIRTUAL_CANVAS;
+  const localBlockRef = useRef(null);
+  const [isNearViewport, setIsNearViewport] = useState(true);
+
+  useEffect(() => {
+    const el = localBlockRef.current;
+    const root = scrollContainerRef?.current || null;
+    if (!el || typeof IntersectionObserver === 'undefined') return undefined;
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) {
+          setIsNearViewport(entry.isIntersecting);
+        }
+      },
+      { root, rootMargin: '900px 0px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [scrollContainerRef]);
+
+  const setBlockNode = useCallback(
+    (el) => {
+      localBlockRef.current = el;
+      registerPageBlockRef(page.year, el);
+    },
+    [page.year, registerPageBlockRef]
+  );
+
+  const setViewportNode = useCallback(
+    (el) => registerPageViewportRef(page.year, el),
+    [page.year, registerPageViewportRef]
+  );
+
+  const setPaperNode = useCallback(
+    (el) => registerPagePaperRef(page.year, el),
+    [page.year, registerPagePaperRef]
+  );
+
+  const totalPageScale = fitScale * pageView.zoom;
+  const stageW = Math.round(CANVAS_W * totalPageScale);
+  const stageH = Math.round(CANVAS_H * totalPageScale);
+  const isZoomed = pageView.zoom > minZoom;
+  const shouldRenderHeavyContent =
+    isNearViewport || isActive || isPanningThis || Boolean(draggingCardId);
+
+  return (
+    <section
+      id={`pdf-preview-page-${page.year}`}
+      data-year-page={page.year}
+      ref={setBlockNode}
+      onClick={() => onSelectYear(page.year)}
+      className={`w-full max-w-full rounded-xl bg-slate-900/90 border transition-colors shadow-2xl overflow-hidden ${
+        isActive
+          ? 'border-blue-500/80 ring-2 ring-blue-500/20'
+          : 'border-slate-700/80 hover:border-slate-600'
+      }`}
+    >
+      {/* Sheet Page Header Bar */}
+      <div className="px-3 sm:px-4 py-2 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+              isActive
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-800 text-slate-300 border border-slate-700'
+            }`}
+          >
+            Hal {page.pageIndex} / {page.totalPages}
+          </span>
+          <h3 className="text-xs sm:text-sm font-black text-white tracking-tight truncate">
+            HALAMAN {page.pageIndex} — RIWAYAT PEKERJAAN TAHUN {page.year}
+          </h3>
+        </div>
+
+        <div className="flex items-center gap-2 text-[11px] shrink-0">
+          <span className="font-bold text-slate-300 bg-slate-800/90 px-2 py-0.5 rounded-md border border-slate-700">
+            {page.locationCount} Kotak • {page.totalJobs} Pekerjaan
+          </span>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectYear(page.year);
+              onDownloadPng(page);
+            }}
+            disabled={isExporting}
+            className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-purple-300 border border-slate-700 font-bold cursor-pointer disabled:opacity-40"
+            title={`Download PNG Ultra HD Tahun ${page.year}`}
+          >
+            <ImageIcon className="w-3 h-3" />
+            <span>PNG HD</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Fixed Outer Fit-to-Width Viewport Frame (Zoom & Pan happen strictly inside) */}
+      <div className="p-2 sm:p-3 bg-slate-950/60 flex justify-center">
+        <div
+          ref={setViewportNode}
+          data-year-viewport={page.year}
+          onPointerDown={(e) => onViewportPointerDown(e, page.year)}
+          onTouchStart={(e) => onViewportTouchStart(e, page.year)}
+          onTouchMove={(e) => onViewportTouchMove(e, page.year)}
+          onTouchEnd={onViewportTouchEnd}
+          onTouchCancel={onViewportTouchEnd}
+          style={{
+            width: `${viewportW}px`,
+            height: `${viewportH}px`,
+            position: 'relative',
+            flexShrink: 0,
+            overflow: 'hidden',
+            touchAction: isZoomed ? 'none' : 'pan-y',
+            cursor: isAnyDraggingCard
+              ? 'grabbing'
+              : isPanningThis
+              ? 'grabbing'
+              : isZoomed
+              ? 'grab'
+              : 'default',
+          }}
+          className="rounded-sm border border-slate-700/80 bg-white shadow-xl"
+        >
+          {shouldRenderHeavyContent ? (
+            <div
+              ref={setPaperNode}
+              style={{
+                position: 'absolute',
+                left: `${pageView.panX}px`,
+                top: `${pageView.panY}px`,
+                width: `${stageW}px`,
+                height: `${stageH}px`,
+              }}
+              className="bg-white overflow-hidden"
+            >
+              {/* 1. Full 100% Base CAD Map rendered at native physical stageW x stageH (NO CSS scale() blur) */}
+              <img
+                src="/peta-laa-model5-hd.png?v=model5"
+                alt={`Peta Wilayah LAA Tahun ${page.year}`}
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  top: 0,
+                  width: `${stageW}px`,
+                  height: `${stageH}px`,
+                  objectFit: 'contain',
+                  pointerEvents: 'none',
+                  userSelect: 'none',
+                  imageRendering: 'auto',
+                }}
+                draggable={false}
+              />
+
+              {/* 2 & 3. Pure Vector SVG Layer (Radar Glow Beacons + Red Orthogonal Elbow Leader Lines) */}
+              {(showRadar || (showCallouts && page.cards.length > 0)) && (
+                <svg
+                  viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
+                  width={stageW}
+                  height={stageH}
+                  className="absolute inset-0 pointer-events-none"
+                  style={{ zIndex: 20 }}
+                >
+                  <defs>
+                    <radialGradient id={`radarHalo-${page.year}`} cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stopColor="#ef4444" stopOpacity="0.4" />
+                      <stop offset="60%" stopColor="#ef4444" stopOpacity="0.18" />
+                      <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
+                    </radialGradient>
+                  </defs>
+
+                  {/* Red Radar Dots (pure SVG vector crisp at 100%-1000%) */}
+                  {showRadar &&
+                    page.cards.map((card) => {
+                      const cx = card.radarX;
+                      const cy = card.radarY;
+                      const count = card.logs.length;
+                      return (
+                        <g key={`radar-${page.year}-${card.id}`} data-radar-dot="true">
+                          <circle cx={cx} cy={cy} r="22" fill={`url(#radarHalo-${page.year})`} />
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r="14"
+                            fill="none"
+                            stroke="#ef4444"
+                            strokeOpacity="0.8"
+                            strokeWidth="2"
+                          />
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r="7"
+                            fill="#dc2626"
+                            stroke="#ffffff"
+                            strokeWidth="2"
+                          />
+                          {count > 1 && (
+                            <g transform={`translate(${cx + 11}, ${cy - 11})`}>
+                              <circle cx="0" cy="0" r="7.5" fill="#b91c1c" stroke="#ffffff" strokeWidth="1.2" />
+                              <text
+                                x="0"
+                                y="0.5"
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fill="#ffffff"
+                                fontSize="8.5"
+                                fontWeight="800"
+                                fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+                              >
+                                {count}
+                              </text>
+                            </g>
+                          )}
+                        </g>
+                      );
+                    })}
+
+                  {/* Slim Red Orthogonal Elbow Leader Lines */}
+                  {showCallouts &&
+                    page.cards.map((card) => {
+                      const svgPath = getElbowSvgPath(card);
+                      const beaconRadius = 8;
+                      const arrowEndY = card.isUpper
+                        ? card.radarY - beaconRadius
+                        : card.radarY + beaconRadius;
+                      const headLen = 5.5;
+                      const headW = 3.3;
+
+                      return (
+                        <g key={`arrow-${page.year}-${card.id}`}>
+                          <path
+                            d={svgPath}
+                            fill="none"
+                            stroke="#ffffff"
+                            strokeWidth="2.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          <path
+                            d={svgPath}
+                            fill="none"
+                            stroke="#dc2626"
+                            strokeWidth="1.35"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          <polygon
+                            points={
+                              card.isUpper
+                                ? `${card.radarX},${arrowEndY} ${card.radarX - headW},${arrowEndY - headLen} ${card.radarX},${arrowEndY - headLen * 0.75} ${card.radarX + headW},${arrowEndY - headLen}`
+                                : `${card.radarX},${arrowEndY} ${card.radarX - headW},${arrowEndY + headLen} ${card.radarX},${arrowEndY + headLen * 0.75} ${card.radarX + headW},${arrowEndY + headLen}`
+                            }
+                            fill="#dc2626"
+                          />
+                          <circle cx={card.startX} cy={card.startY} r="2.2" fill="#dc2626" />
+                          <circle cx={card.startX} cy={card.startY} r="1.0" fill="#ffffff" />
+                        </g>
+                      );
+                    })}
+                </svg>
+              )}
+
+              {/* 4. Native-Font Draggable Callout Cards (0% CSS scale(), subpixel crisp at 100%-1000%) */}
+              {showCallouts &&
+                page.cards.map((card) => {
+                  const isDraggingThis = draggingCardId === card.id;
+                  const trackColor = card.line.color || '#334155';
+                  const s = totalPageScale;
+
+                  return (
+                    <div
+                      key={`card-${page.year}-${card.id}`}
+                      data-callout-card="true"
+                      data-callout-year={page.year}
+                      data-callout-id={card.id}
+                      data-cad-x={card.x}
+                      data-cad-y={card.y}
+                      onPointerDown={(e) => onCardPointerDown(e, card, page.year)}
+                      draggable={false}
+                      style={{
+                        position: 'absolute',
+                        left: `${card.x * s}px`,
+                        top: `${card.y * s}px`,
+                        width: `${card.w * s}px`,
+                        height: `${card.h * s}px`,
+                        borderRadius: `${Math.max(2, 4 * s)}px`,
+                        borderWidth: `${Math.max(1, 0.85 * s)}px`,
+                        cursor: isDraggingThis ? 'grabbing' : 'grab',
+                        zIndex: isDraggingThis ? 50 : 30,
+                        touchAction: 'none',
+                        userSelect: 'none',
+                      }}
+                      className={`bg-white border-solid ${
+                        isDraggingThis
+                          ? 'ring-2 ring-blue-500 shadow-lg border-blue-500'
+                          : 'border-slate-300 shadow-md hover:shadow-lg hover:border-slate-400'
+                      } select-none overflow-hidden flex flex-col transition-shadow`}
+                    >
+                      <div
+                        className="absolute left-0 top-0 bottom-0"
+                        style={{
+                          width: `${Math.max(1.5, 2.5 * s)}px`,
+                          backgroundColor: trackColor,
+                        }}
+                      />
+
+                      <div
+                        className="bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0"
+                        style={{
+                          minHeight: `${(card.headerH || 14) * s}px`,
+                          padding: `${2.5 * s}px ${5 * s}px ${2.5 * s}px ${7 * s}px`,
+                          gap: `${3 * s}px`,
+                        }}
+                      >
+                        <div
+                          className="flex items-center min-w-0 flex-1"
+                          style={{ gap: `${3 * s}px` }}
+                        >
+                          <span
+                            className="rounded-full shrink-0 border border-white"
+                            style={{
+                              width: `${Math.max(2, 5 * s)}px`,
+                              height: `${Math.max(2, 5 * s)}px`,
+                              backgroundColor: trackColor,
+                            }}
+                          />
+                          <span
+                            className="font-bold text-slate-900 whitespace-normal break-words"
+                            style={{
+                              fontSize: `${6.8 * s}px`,
+                              lineHeight: `${8.2 * s}px`,
+                            }}
+                            title={card.line.title || card.line.code}
+                          >
+                            {card.line.title || card.line.code}
+                          </span>
+                        </div>
+                        <GripVertical
+                          className="text-slate-400 shrink-0"
+                          style={{
+                            width: `${Math.max(5, 10 * s)}px`,
+                            height: `${Math.max(5, 10 * s)}px`,
+                          }}
+                        />
+                      </div>
+
+                      <div
+                        className="flex-1 flex flex-col justify-start bg-white overflow-hidden"
+                        style={{
+                          padding: `${3 * s}px ${5 * s}px ${3 * s}px ${7 * s}px`,
+                        }}
+                      >
+                        {card.displayLogs.map((log, idx) => {
+                          const { actionName, timeLabel, kilometer, description, hasDescription } =
+                            getCleanLogDetails(log, card.line);
+                          const itemCategories = detectLogCategories(log);
+
+                          return (
+                            <div
+                              key={idx}
+                              style={
+                                idx > 0
+                                  ? {
+                                      borderTop: `${Math.max(0.5, 0.7 * s)}px solid rgba(226, 232, 240, 0.85)`,
+                                      marginTop: `${2 * s}px`,
+                                      paddingTop: `${2 * s}px`,
+                                    }
+                                  : undefined
+                              }
+                            >
+                              <div
+                                className={
+                                  itemCategories.length > 0
+                                    ? 'flex items-start justify-between'
+                                    : ''
+                                }
+                                style={
+                                  itemCategories.length > 0
+                                    ? {
+                                        gap: `${3 * s}px`,
+                                        minHeight: `${10.5 * s}px`,
+                                      }
+                                    : undefined
+                                }
+                              >
+                                <div
+                                  className="font-bold text-slate-900 whitespace-normal break-words min-w-0 flex-1"
+                                  style={{
+                                    fontSize: `${6.4 * s}px`,
+                                    lineHeight: `${7.6 * s}px`,
+                                  }}
+                                  title={actionName}
+                                >
+                                  {actionName}
+                                </div>
+                                {itemCategories.length > 0 && (
+                                  <div
+                                    className="flex items-center shrink-0"
+                                    style={{ gap: `${1.5 * s}px` }}
+                                  >
+                                    {itemCategories.map((cat) => (
+                                      <CategoryBadgeIcon
+                                        key={cat.key}
+                                        category={cat}
+                                        size={Math.max(6, 10.5 * s)}
+                                      />
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              {kilometer && (
+                                <div
+                                  className="font-bold text-blue-600 whitespace-normal break-words"
+                                  style={{
+                                    fontSize: `${6.0 * s}px`,
+                                    lineHeight: `${7.2 * s}px`,
+                                    marginTop: `${1 * s}px`,
+                                  }}
+                                  title={kilometer}
+                                >
+                                  {kilometer}
+                                </div>
+                              )}
+
+                              {hasDescription && (
+                                <div
+                                  className="font-bold text-[#DC2626] whitespace-normal break-words"
+                                  style={{
+                                    fontSize: `${6.4 * s}px`,
+                                    lineHeight: `${7.6 * s}px`,
+                                    marginTop: `${1 * s}px`,
+                                  }}
+                                  title={description}
+                                >
+                                  {description}
+                                </div>
+                              )}
+
+                              {timeLabel && (
+                                <div
+                                  className="font-bold text-slate-900 whitespace-normal break-words"
+                                  style={{
+                                    fontSize: `${6.4 * s}px`,
+                                    lineHeight: `${7.6 * s}px`,
+                                    marginTop: `${1 * s}px`,
+                                  }}
+                                  title={timeLabel}
+                                >
+                                  {timeLabel}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        {card.logs.length > 4 && (
+                          <div
+                            className="text-center font-semibold italic text-slate-400"
+                            style={{
+                              fontSize: `${5.5 * s}px`,
+                              lineHeight: `${7 * s}px`,
+                              borderTop: `${Math.max(0.5, 0.7 * s)}px solid rgba(226, 232, 240, 0.85)`,
+                              marginTop: `${2 * s}px`,
+                              paddingTop: `${1 * s}px`,
+                            }}
+                          >
+                            + {card.logs.length - 4} pekerjaan lainnya
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          ) : (
+            <div className="w-full h-full bg-slate-100/90 flex items-center justify-center text-xs font-semibold text-slate-400">
+              Memuat pratinjau Tahun {page.year}...
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+});
+
+const DEFAULT_PAGE_VIEW = { zoom: 1.0, panX: 0, panY: 0 };
+
 export default function PdfExportModal({
   isOpen,
   onClose,
@@ -68,10 +660,18 @@ export default function PdfExportModal({
 
   const [positionSaveStatus, setPositionSaveStatus] = useState(null); // null | 'saving' | 'saved' | 'error'
   const dirtyLocalKeysRef = useRef(new Set());
-  const pendingSavePromiseRef = useRef(null);
+  const pendingSaveQueueRef = useRef(new Map());
+  const saveChainPromiseRef = useRef(Promise.resolve());
+  const isSaveDrainingRef = useRef(false);
+  const yearLayoutCacheRef = useRef(new Map());
+  const exportSuccessTimerRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const isExportingRef = useRef(false);
 
   const [draggingCard, setDraggingCard] = useState(null); // { year, id }
   const cardDragRef = useRef(null);
+  const cardDragRafRef = useRef(null);
+  const pendingCardMoveRef = useRef(null);
   const pagePaperRefs = useRef({});
   const pageBlockRefs = useRef({});
 
@@ -88,13 +688,58 @@ export default function PdfExportModal({
   const [viewByYear, setViewByYear] = useState({});
   const [panningYear, setPanningYear] = useState(null);
   const panDragRef = useRef(null);
-  const pinchRef = useRef({ year: null, distance: 0, initialZoom: 1, initialPanX: 0, initialPanY: 0, midX: 0, midY: 0 });
+  const panRafRef = useRef(null);
+  const pendingPanMoveRef = useRef(null);
+  const wheelRafRef = useRef(null);
+  const pendingWheelRef = useRef(new Map());
+  const scrollRafRef = useRef(null);
+  const pinchRafRef = useRef(null);
+  const pendingPinchRef = useRef(null);
+  const pinchRef = useRef({ year: null, distance: 0, initialZoom: 1, initialPanX: 0, initialPanY: 0, midX: 0, midY: 0, rectLeft: 0, rectTop: 0 });
+
+  // Strict teardown of timers & rAF loops whenever modal closes or unmounts
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (exportSuccessTimerRef.current) clearTimeout(exportSuccessTimerRef.current);
+      if (cardDragRafRef.current) cancelAnimationFrame(cardDragRafRef.current);
+      if (panRafRef.current) cancelAnimationFrame(panRafRef.current);
+      if (wheelRafRef.current) cancelAnimationFrame(wheelRafRef.current);
+      if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+      if (pinchRafRef.current) cancelAnimationFrame(pinchRafRef.current);
+    };
+  }, []);
 
   // Reset & initialize default all-years selection whenever modal opens
   useEffect(() => {
     if (!isOpen) {
       hasInitializedYearsRef.current = false;
       setExportProgress(null);
+      setDraggingCard(null);
+      setPanningYear(null);
+      cardDragRef.current = null;
+      panDragRef.current = null;
+      if (cardDragRafRef.current) {
+        cancelAnimationFrame(cardDragRafRef.current);
+        cardDragRafRef.current = null;
+      }
+      if (panRafRef.current) {
+        cancelAnimationFrame(panRafRef.current);
+        panRafRef.current = null;
+      }
+      if (wheelRafRef.current) {
+        cancelAnimationFrame(wheelRafRef.current);
+        wheelRafRef.current = null;
+      }
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+      if (pinchRafRef.current) {
+        cancelAnimationFrame(pinchRafRef.current);
+        pinchRafRef.current = null;
+      }
       return;
     }
 
@@ -237,29 +882,97 @@ export default function PdfExportModal({
     });
   }, [viewportW, viewportH, clampPan]);
 
-  // Compute independent per-year data + non-colliding callout layouts
+  // Pre-filter lines per year once (only recomputes when DB logs change, NOT during drag/zoom)
+  const yearBaseDataMap = useMemo(() => {
+    const map = new Map();
+    yearSummaryList.forEach(({ year }) => {
+      const yearLines = filterLinesWithLogsByYear(linesWithLogs, year);
+      const totalJobs = yearLines.reduce((sum, item) => sum + item.logs.length, 0);
+      map.set(year, {
+        year,
+        yearLines,
+        locationCount: yearLines.length,
+        totalJobs,
+      });
+    });
+    return map;
+  }, [yearSummaryList, linesWithLogs]);
+
+  // Compute independent per-year data + per-year cached callout layout (dragging 1 year never recomputes other years)
   const pagesData = useMemo(() => {
     const totalPages = selectedYearsSorted.length;
-    return selectedYearsSorted.map((year, idx) => {
-      const yearLines = filterLinesWithLogsByYear(linesWithLogs, year);
-      const customPositions = positionsByYear[year] || {};
-      const cards = computeCalloutLayout({
-        linesWithLogs: yearLines,
-        customPositions,
-      });
-      const totalJobs = yearLines.reduce((sum, item) => sum + item.logs.length, 0);
+    const prevCache = yearLayoutCacheRef.current;
+    const nextCache = new Map();
 
-      return {
+    const list = selectedYearsSorted.map((year, idx) => {
+      const base = yearBaseDataMap.get(year) || {
+        year,
+        yearLines: [],
+        locationCount: 0,
+        totalJobs: 0,
+      };
+      const customPositions = positionsByYear[year] || {};
+      const cached = prevCache.get(year);
+
+      let cards;
+      if (
+        cached &&
+        cached.yearLines === base.yearLines &&
+        cached.customPositions === customPositions &&
+        cached.pageIndex === idx + 1 &&
+        cached.totalPages === totalPages
+      ) {
+        nextCache.set(year, cached);
+        return cached.pageObj;
+      }
+
+      cards =
+        cached &&
+        cached.yearLines === base.yearLines &&
+        cached.customPositions === customPositions
+          ? cached.cards
+          : computeCalloutLayout({
+              linesWithLogs: base.yearLines,
+              customPositions,
+            });
+
+      const pageObj = {
         year,
         pageIndex: idx + 1,
         totalPages,
-        yearLines,
+        yearLines: base.yearLines,
         cards,
-        locationCount: yearLines.length,
-        totalJobs,
+        locationCount: base.locationCount,
+        totalJobs: base.totalJobs,
       };
+
+      nextCache.set(year, {
+        yearLines: base.yearLines,
+        customPositions,
+        pageIndex: idx + 1,
+        totalPages,
+        cards,
+        pageObj,
+      });
+
+      return pageObj;
     });
-  }, [selectedYearsSorted, linesWithLogs, positionsByYear]);
+
+    yearLayoutCacheRef.current = nextCache;
+    return list;
+  }, [selectedYearsSorted, yearBaseDataMap, positionsByYear]);
+
+  const registerPageBlockRef = useCallback((year, el) => {
+    pageBlockRefs.current[year] = el;
+  }, []);
+
+  const registerPageViewportRef = useCallback((year, el) => {
+    pageViewportRefs.current[year] = el;
+  }, []);
+
+  const registerPagePaperRef = useCallback((year, el) => {
+    pagePaperRefs.current[year] = el;
+  }, []);
 
   const activePage = useMemo(
     () => pagesData.find((p) => p.year === activeYear) || pagesData[0] || null,
@@ -302,7 +1015,7 @@ export default function PdfExportModal({
   }, []);
 
   // Automatically highlight the page currently closest to the preview viewport center
-  // and strictly lock horizontal scrollLeft = 0 at all times
+  // and strictly lock horizontal scrollLeft = 0 at all times (scroll check throttled via rAF)
   const handlePreviewScroll = useCallback(() => {
     const container = previewContainerRef.current;
     if (!container) return;
@@ -311,29 +1024,35 @@ export default function PdfExportModal({
       container.scrollLeft = 0;
     }
 
-    if (pagesData.length === 0) return;
+    if (pagesData.length === 0 || scrollRafRef.current) return;
 
-    const cRect = container.getBoundingClientRect();
-    const targetY = cRect.top + cRect.height * 0.35;
-    let closestYear = null;
-    let bestDist = Infinity;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const elCont = previewContainerRef.current;
+      if (!elCont || pagesData.length === 0) return;
 
-    for (const page of pagesData) {
-      const el = pageBlockRefs.current[page.year];
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      const midY = rect.top + rect.height / 2;
-      const dist = Math.abs(midY - targetY);
-      if (dist < bestDist) {
-        bestDist = dist;
-        closestYear = page.year;
+      const cRect = elCont.getBoundingClientRect();
+      const targetY = cRect.top + cRect.height * 0.35;
+      let closestYear = null;
+      let bestDist = Infinity;
+
+      for (const page of pagesData) {
+        const el = pageBlockRefs.current[page.year];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        const midY = rect.top + rect.height / 2;
+        const dist = Math.abs(midY - targetY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          closestYear = page.year;
+        }
       }
-    }
 
-    if (closestYear && closestYear !== activeYear) {
-      setActiveYear(closestYear);
-    }
-  }, [pagesData, activeYear]);
+      if (closestYear && closestYear !== activeYearRef.current) {
+        setActiveYear(closestYear);
+      }
+    });
+  }, [pagesData]);
 
   // Apply cursor-centered or frame-centered zoom for a specific year sheet
   const applyZoomForYear = useCallback(
@@ -394,7 +1113,7 @@ export default function PdfExportModal({
     }));
   };
 
-  // Block outer horizontal scroll & handle Ctrl+Scroll cursor-centered zoom inside hovered page viewport
+  // Block outer horizontal scroll & handle Ctrl+Scroll cursor-centered zoom via rAF coalescing
   useEffect(() => {
     const container = previewContainerRef.current;
     if (!container || !isOpen) return;
@@ -409,17 +1128,35 @@ export default function PdfExportModal({
         e.stopPropagation();
 
         const vpEl = e.target.closest?.('[data-year-viewport]');
-        const targetYear = vpEl?.getAttribute('data-year-viewport') || activeYearRef.current;
-        if (!targetYear) return;
+        const rawYear = vpEl?.getAttribute('data-year-viewport') || activeYearRef.current;
+        if (!rawYear) return;
+        const targetYear = Number(rawYear) || rawYear;
 
         setActiveYear(targetYear);
         const targetVp = vpEl || pageViewportRefs.current[targetYear];
         const rect = targetVp?.getBoundingClientRect();
         const focalX = rect ? e.clientX - rect.left : viewportW / 2;
         const focalY = rect ? e.clientY - rect.top : viewportH / 2;
-        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        const stepFactor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
 
-        applyZoomForYear(targetYear, (z) => z * factor, focalX, focalY);
+        const prevPending = pendingWheelRef.current.get(targetYear);
+        pendingWheelRef.current.set(targetYear, {
+          factor: (prevPending?.factor || 1) * stepFactor,
+          focalX,
+          focalY,
+        });
+
+        if (!wheelRafRef.current) {
+          wheelRafRef.current = requestAnimationFrame(() => {
+            wheelRafRef.current = null;
+            const entries = Array.from(pendingWheelRef.current.entries());
+            pendingWheelRef.current.clear();
+            entries.forEach(([yr, payload]) => {
+              if (!payload || payload.factor === 1) return;
+              applyZoomForYear(yr, (z) => z * payload.factor, payload.focalX, payload.focalY);
+            });
+          });
+        }
         return;
       }
 
@@ -433,13 +1170,54 @@ export default function PdfExportModal({
     };
 
     container.addEventListener('wheel', handleWheel, { passive: false });
-    return () => container.removeEventListener('wheel', handleWheel);
+    return () => {
+      container.removeEventListener('wheel', handleWheel);
+      pendingWheelRef.current.clear();
+      if (wheelRafRef.current) {
+        cancelAnimationFrame(wheelRafRef.current);
+        wheelRafRef.current = null;
+      }
+    };
   }, [isOpen, viewportW, viewportH, applyZoomForYear]);
+
+  // Sequential coalesced Neon save queue (eliminates race conditions on rapid drags)
+  const flushCalloutSaveQueue = useCallback(() => {
+    if (isSaveDrainingRef.current) {
+      return saveChainPromiseRef.current;
+    }
+
+    isSaveDrainingRef.current = true;
+    saveChainPromiseRef.current = saveChainPromiseRef.current
+      .then(async () => {
+        while (pendingSaveQueueRef.current.size > 0) {
+          const nextEntry = pendingSaveQueueRef.current.entries().next().value;
+          if (!nextEntry) break;
+          const [key, payload] = nextEntry;
+          pendingSaveQueueRef.current.delete(key);
+
+          try {
+            await api.saveCalloutPositions(payload);
+            if (isMountedRef.current && pendingSaveQueueRef.current.size === 0) {
+              setPositionSaveStatus('saved');
+            }
+          } catch {
+            if (isMountedRef.current) {
+              setPositionSaveStatus('error');
+            }
+          }
+        }
+      })
+      .finally(() => {
+        isSaveDrainingRef.current = false;
+      });
+
+    return saveChainPromiseRef.current;
+  }, []);
 
   // ========================================================
   // UNIFIED POINTER EVENTS CALLOUT DRAG-AND-DROP (PER-YEAR ISOLATED)
   // ========================================================
-  const handleCardPointerDown = (e, card, pageYear) => {
+  const handleCardPointerDown = useCallback((e, card, pageYear) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
@@ -473,7 +1251,7 @@ export default function PdfExportModal({
     };
 
     setDraggingCard({ year: pageYear, id: card.id });
-  };
+  }, [CANVAS_W, fitScale, getViewForYear]);
 
   useEffect(() => {
     if (!draggingCard) return;
@@ -485,8 +1263,9 @@ export default function PdfExportModal({
       const targetId = dragSnapshot.cardId;
       const finalX = dragSnapshot.latestX;
       const finalY = dragSnapshot.latestY;
+      const compositeKey = `${yearKey}::${targetId}`;
 
-      dirtyLocalKeysRef.current.add(`${yearKey}::${targetId}`);
+      dirtyLocalKeysRef.current.add(compositeKey);
 
       const nextMap = {
         ...(positionsByYearRef.current || {}),
@@ -499,24 +1278,22 @@ export default function PdfExportModal({
       saveCachedCalloutPositions(nextMap);
 
       setPositionSaveStatus('saving');
-      const saveTask = api
-        .saveCalloutPositions({
-          year: Number(yearKey),
-          targetId,
-          x: finalX,
-          y: finalY,
-        })
-        .then(() => {
-          setPositionSaveStatus('saved');
-        })
-        .catch(() => {
-          setPositionSaveStatus('error');
-        });
-
-      pendingSavePromiseRef.current = saveTask;
+      pendingSaveQueueRef.current.set(compositeKey, {
+        year: Number(yearKey),
+        targetId,
+        x: finalX,
+        y: finalY,
+      });
+      flushCalloutSaveQueue();
     };
 
     const stopDragging = () => {
+      if (cardDragRafRef.current) {
+        cancelAnimationFrame(cardDragRafRef.current);
+        cardDragRafRef.current = null;
+      }
+      pendingCardMoveRef.current = null;
+
       const drag = cardDragRef.current;
       if (drag?.targetElement && drag.pointerId !== undefined) {
         try {
@@ -540,25 +1317,35 @@ export default function PdfExportModal({
       if (!drag) return;
       e.preventDefault();
 
-      const deltaX = (e.clientX - drag.startClientX) / drag.actualScale;
-      const deltaY = (e.clientY - drag.startClientY) / drag.actualScale;
+      pendingCardMoveRef.current = { clientX: e.clientX, clientY: e.clientY };
+      if (!cardDragRafRef.current) {
+        cardDragRafRef.current = requestAnimationFrame(() => {
+          cardDragRafRef.current = null;
+          const curDrag = cardDragRef.current;
+          const pt = pendingCardMoveRef.current;
+          if (!curDrag || !pt) return;
 
-      const nextX = Math.max(0, Math.min(CANVAS_W - drag.cardW, Math.round(drag.startCardX + deltaX)));
-      const nextY = Math.max(0, Math.min(CANVAS_H - drag.cardH, Math.round(drag.startCardY + deltaY)));
+          const deltaX = (pt.clientX - curDrag.startClientX) / curDrag.actualScale;
+          const deltaY = (pt.clientY - curDrag.startClientY) / curDrag.actualScale;
 
-      drag.latestX = nextX;
-      drag.latestY = nextY;
-      if (nextX !== drag.startCardX || nextY !== drag.startCardY) {
-        drag.hasMoved = true;
+          const nextX = Math.max(0, Math.min(CANVAS_W - curDrag.cardW, Math.round(curDrag.startCardX + deltaX)));
+          const nextY = Math.max(0, Math.min(CANVAS_H - curDrag.cardH, Math.round(curDrag.startCardY + deltaY)));
+
+          curDrag.latestX = nextX;
+          curDrag.latestY = nextY;
+          if (nextX !== curDrag.startCardX || nextY !== curDrag.startCardY) {
+            curDrag.hasMoved = true;
+          }
+
+          setPositionsByYear((prev) => ({
+            ...prev,
+            [curDrag.cardYear]: {
+              ...(prev[curDrag.cardYear] || {}),
+              [curDrag.cardId]: { x: nextX, y: nextY },
+            },
+          }));
+        });
       }
-
-      setPositionsByYear((prev) => ({
-        ...prev,
-        [drag.cardYear]: {
-          ...(prev[drag.cardYear] || {}),
-          [drag.cardId]: { x: nextX, y: nextY },
-        },
-      }));
     };
 
     const handlePointerUp = () => stopDragging();
@@ -571,17 +1358,21 @@ export default function PdfExportModal({
     window.addEventListener('blur', handleWindowBlur);
 
     return () => {
+      if (cardDragRafRef.current) {
+        cancelAnimationFrame(cardDragRafRef.current);
+        cardDragRafRef.current = null;
+      }
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerCancel);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [draggingCard, CANVAS_W, CANVAS_H]);
+  }, [draggingCard, CANVAS_W, CANVAS_H, flushCalloutSaveQueue]);
 
   // ========================================================
   // PER-PAGE POINTER EVENTS MAP PANNING & PINCH-TO-ZOOM (when zoom > 100%)
   // ========================================================
-  const handleViewportPointerDown = (e, pageYear) => {
+  const handleViewportPointerDown = useCallback((e, pageYear) => {
     if (e.target.closest('[data-callout-card]')) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
@@ -608,12 +1399,17 @@ export default function PdfExportModal({
       targetElement: target,
     };
     setPanningYear(pageYear);
-  };
+  }, [getViewForYear, MIN_PREVIEW_ZOOM]);
 
   useEffect(() => {
     if (!panningYear) return;
 
     const stopPanning = () => {
+      if (panRafRef.current) {
+        cancelAnimationFrame(panRafRef.current);
+        panRafRef.current = null;
+      }
+      pendingPanMoveRef.current = null;
       const pan = panDragRef.current;
       if (pan?.targetElement && pan.pointerId !== undefined) {
         try {
@@ -633,14 +1429,24 @@ export default function PdfExportModal({
       if (!pan) return;
       e.preventDefault();
 
-      const dx = e.clientX - pan.startClientX;
-      const dy = e.clientY - pan.startClientY;
-      const clamped = clampPan(pan.startPanX + dx, pan.startPanY + dy, pan.zoom, viewportW, viewportH);
+      pendingPanMoveRef.current = { clientX: e.clientX, clientY: e.clientY };
+      if (!panRafRef.current) {
+        panRafRef.current = requestAnimationFrame(() => {
+          panRafRef.current = null;
+          const curPan = panDragRef.current;
+          const pt = pendingPanMoveRef.current;
+          if (!curPan || !pt) return;
 
-      setViewByYear((prev) => ({
-        ...prev,
-        [pan.year]: { zoom: pan.zoom, ...clamped },
-      }));
+          const dx = pt.clientX - curPan.startClientX;
+          const dy = pt.clientY - curPan.startClientY;
+          const clamped = clampPan(curPan.startPanX + dx, curPan.startPanY + dy, curPan.zoom, viewportW, viewportH);
+
+          setViewByYear((prev) => ({
+            ...prev,
+            [curPan.year]: { zoom: curPan.zoom, ...clamped },
+          }));
+        });
+      }
     };
 
     window.addEventListener('pointermove', handlePanMove, { passive: false });
@@ -649,6 +1455,10 @@ export default function PdfExportModal({
     window.addEventListener('blur', stopPanning);
 
     return () => {
+      if (panRafRef.current) {
+        cancelAnimationFrame(panRafRef.current);
+        panRafRef.current = null;
+      }
       window.removeEventListener('pointermove', handlePanMove);
       window.removeEventListener('pointerup', stopPanning);
       window.removeEventListener('pointercancel', stopPanning);
@@ -656,13 +1466,15 @@ export default function PdfExportModal({
     };
   }, [panningYear, viewportW, viewportH, clampPan]);
 
-  const handleViewportTouchStart = (e, pageYear) => {
+  const handleViewportTouchStart = useCallback((e, pageYear) => {
     if (e.touches.length !== 2) return;
     const dist = Math.hypot(
       e.touches[0].clientX - e.touches[1].clientX,
       e.touches[0].clientY - e.touches[1].clientY
     );
     const view = getViewForYear(pageYear);
+    const vpEl = pageViewportRefs.current[pageYear];
+    const rect = vpEl?.getBoundingClientRect();
     pinchRef.current = {
       year: pageYear,
       distance: dist,
@@ -671,56 +1483,84 @@ export default function PdfExportModal({
       initialPanY: view.panY,
       midX: (e.touches[0].clientX + e.touches[1].clientX) / 2,
       midY: (e.touches[0].clientY + e.touches[1].clientY) / 2,
+      rectLeft: rect ? rect.left : 0,
+      rectTop: rect ? rect.top : 0,
     };
-  };
+  }, [getViewForYear]);
 
-  const handleViewportTouchMove = (e, pageYear) => {
-    if (draggingCard || e.touches.length !== 2 || pinchRef.current.distance <= 0 || pinchRef.current.year !== pageYear) {
+  const handleViewportTouchMove = useCallback((e, pageYear) => {
+    if (cardDragRef.current || e.touches.length !== 2 || pinchRef.current.distance <= 0 || pinchRef.current.year !== pageYear) {
       return;
     }
     e.preventDefault();
-    const vpEl = pageViewportRefs.current[pageYear];
-    const rect = vpEl?.getBoundingClientRect();
-    if (!rect) return;
 
     const dist = Math.hypot(
       e.touches[0].clientX - e.touches[1].clientX,
       e.touches[0].clientY - e.touches[1].clientY
     );
-    const nextZoom = Math.min(
-      Math.max(parseFloat((pinchRef.current.initialZoom * (dist / pinchRef.current.distance)).toFixed(2)), MIN_PREVIEW_ZOOM),
-      MAX_PREVIEW_ZOOM
-    );
-    const focalX = ((e.touches[0].clientX + e.touches[1].clientX) / 2) - rect.left;
-    const focalY = ((e.touches[0].clientY + e.touches[1].clientY) / 2) - rect.top;
-    const origFocalX = pinchRef.current.midX - rect.left;
-    const origFocalY = pinchRef.current.midY - rect.top;
-    const ratio = nextZoom / pinchRef.current.initialZoom;
+    const curMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+    const curMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+    pendingPinchRef.current = { pageYear, dist, curMidX, curMidY };
 
-    const clamped =
-      nextZoom <= MIN_PREVIEW_ZOOM
-        ? { panX: 0, panY: 0 }
-        : clampPan(
-            focalX - (origFocalX - pinchRef.current.initialPanX) * ratio,
-            focalY - (origFocalY - pinchRef.current.initialPanY) * ratio,
-            nextZoom,
-            viewportW,
-            viewportH
-          );
+    if (!pinchRafRef.current) {
+      pinchRafRef.current = requestAnimationFrame(() => {
+        pinchRafRef.current = null;
+        const p = pendingPinchRef.current;
+        if (!p || pinchRef.current.distance <= 0 || pinchRef.current.year !== p.pageYear) return;
 
-    setViewByYear((prev) => ({
-      ...prev,
-      [pageYear]: { zoom: nextZoom, ...clamped },
-    }));
-  };
+        const nextZoom = Math.min(
+          Math.max(parseFloat((pinchRef.current.initialZoom * (p.dist / pinchRef.current.distance)).toFixed(2)), MIN_PREVIEW_ZOOM),
+          MAX_PREVIEW_ZOOM
+        );
+        const focalX = p.curMidX - pinchRef.current.rectLeft;
+        const focalY = p.curMidY - pinchRef.current.rectTop;
+        const origFocalX = pinchRef.current.midX - pinchRef.current.rectLeft;
+        const origFocalY = pinchRef.current.midY - pinchRef.current.rectTop;
+        const ratio = nextZoom / pinchRef.current.initialZoom;
 
-  const handleViewportTouchEnd = () => {
-    pinchRef.current = { year: null, distance: 0, initialZoom: 1, initialPanX: 0, initialPanY: 0, midX: 0, midY: 0 };
-  };
+        const clamped =
+          nextZoom <= MIN_PREVIEW_ZOOM
+            ? { panX: 0, panY: 0 }
+            : clampPan(
+                focalX - (origFocalX - pinchRef.current.initialPanX) * ratio,
+                focalY - (origFocalY - pinchRef.current.initialPanY) * ratio,
+                nextZoom,
+                viewportW,
+                viewportH
+              );
+
+        setViewByYear((prev) => ({
+          ...prev,
+          [p.pageYear]: { zoom: nextZoom, ...clamped },
+        }));
+      });
+    }
+  }, [MIN_PREVIEW_ZOOM, MAX_PREVIEW_ZOOM, viewportW, viewportH, clampPan]);
+
+  const handleViewportTouchEnd = useCallback(() => {
+    if (pinchRafRef.current) {
+      cancelAnimationFrame(pinchRafRef.current);
+      pinchRafRef.current = null;
+    }
+    pinchRef.current = { year: null, distance: 0, initialZoom: 1, initialPanX: 0, initialPanY: 0, midX: 0, midY: 0, rectLeft: 0, rectTop: 0 };
+  }, []);
+
+  const showExportSuccessBanner = useCallback((msg) => {
+    if (!isMountedRef.current) return;
+    if (exportSuccessTimerRef.current) {
+      clearTimeout(exportSuccessTimerRef.current);
+    }
+    setExportSuccessMsg(msg);
+    exportSuccessTimerRef.current = setTimeout(() => {
+      exportSuccessTimerRef.current = null;
+      if (isMountedRef.current) setExportSuccessMsg(null);
+    }, 5000);
+  }, []);
 
   // Export Multi-Page PDF Handler
   const handleDownloadPdf = async () => {
-    if (pagesData.length === 0) return;
+    if (pagesData.length === 0 || isExportingRef.current) return;
+    isExportingRef.current = true;
     setIsExporting(true);
     setExportProgress({
       currentPage: 1,
@@ -729,9 +1569,7 @@ export default function PdfExportModal({
     });
 
     try {
-      if (pendingSavePromiseRef.current) {
-        await pendingSavePromiseRef.current.catch(() => {});
-      }
+      await flushCalloutSaveQueue().catch(() => {});
       const latestPositions = positionsByYearRef.current || positionsByYear;
       const filename = await downloadMapPdf({
         pages: pagesData.map((p) => ({
@@ -744,23 +1582,26 @@ export default function PdfExportModal({
         showCallouts,
         showRadar,
         quality: 0.96,
-        onProgress: (prog) => setExportProgress(prog),
+        onProgress: (prog) => {
+          if (isMountedRef.current) setExportProgress(prog);
+        },
       });
-      setExportSuccessMsg(
-        `PDF ${pagesData.length} halaman berhasil diunduh: ${filename}`
-      );
-      setTimeout(() => setExportSuccessMsg(null), 5000);
+      showExportSuccessBanner(`PDF ${pagesData.length} halaman berhasil diunduh: ${filename}`);
     } catch (err) {
       alert('Gagal mengekspor PDF: ' + err.message);
     } finally {
-      setIsExporting(false);
-      setExportProgress(null);
+      isExportingRef.current = false;
+      if (isMountedRef.current) {
+        setIsExporting(false);
+        setExportProgress(null);
+      }
     }
   };
 
   // Multi-Page Print Handler
   const handlePrintPdf = async () => {
-    if (pagesData.length === 0) return;
+    if (pagesData.length === 0 || isExportingRef.current) return;
+    isExportingRef.current = true;
     setIsExporting(true);
     setExportProgress({
       currentPage: 1,
@@ -769,9 +1610,7 @@ export default function PdfExportModal({
     });
 
     try {
-      if (pendingSavePromiseRef.current) {
-        await pendingSavePromiseRef.current.catch(() => {});
-      }
+      await flushCalloutSaveQueue().catch(() => {});
       const latestPositions = positionsByYearRef.current || positionsByYear;
       await printMapWindow({
         pages: pagesData.map((p) => ({
@@ -783,19 +1622,25 @@ export default function PdfExportModal({
         })),
         showCallouts,
         showRadar,
-        onProgress: (prog) => setExportProgress(prog),
+        onProgress: (prog) => {
+          if (isMountedRef.current) setExportProgress(prog);
+        },
       });
     } catch (err) {
       alert('Gagal mencetak dokumen: ' + err.message);
     } finally {
-      setIsExporting(false);
-      setExportProgress(null);
+      isExportingRef.current = false;
+      if (isMountedRef.current) {
+        setIsExporting(false);
+        setExportProgress(null);
+      }
     }
   };
 
   // Export Active Year PNG HD Handler (4x CAD Native = 13.100 x 7.340 px)
-  const handleDownloadPng = async (targetPage = activePage) => {
-    if (!targetPage) return;
+  const handleDownloadPng = useCallback(async (targetPage = activePage) => {
+    if (!targetPage || isExportingRef.current) return;
+    isExportingRef.current = true;
     setIsExporting(true);
     setExportProgress({
       mode: 'png',
@@ -806,9 +1651,7 @@ export default function PdfExportModal({
     });
 
     try {
-      if (pendingSavePromiseRef.current) {
-        await pendingSavePromiseRef.current.catch(() => {});
-      }
+      await flushCalloutSaveQueue().catch(() => {});
       const latestPositions = positionsByYearRef.current || positionsByYear;
       const result = await downloadMapPng({
         linesWithLogs: targetPage.yearLines,
@@ -822,24 +1665,28 @@ export default function PdfExportModal({
           locationCount: targetPage.locationCount,
           jobCount: targetPage.totalJobs,
         },
-        onProgress: (prog) => setExportProgress(prog),
+        onProgress: (prog) => {
+          if (isMountedRef.current) setExportProgress(prog);
+        },
       });
       const filename = typeof result === 'string' ? result : result.filename;
       const dimsLabel =
         result && result.width && result.height
           ? ` (${result.width.toLocaleString('id-ID')} × ${result.height.toLocaleString('id-ID')} px)`
           : '';
-      setExportSuccessMsg(
+      showExportSuccessBanner(
         `Gambar Ultra HD Tahun ${targetPage.year}${dimsLabel} berhasil diunduh: ${filename}`
       );
-      setTimeout(() => setExportSuccessMsg(null), 5000);
     } catch (err) {
       alert('Gagal mengekspor PNG: ' + err.message);
     } finally {
-      setIsExporting(false);
-      setExportProgress(null);
+      isExportingRef.current = false;
+      if (isMountedRef.current) {
+        setIsExporting(false);
+        setExportProgress(null);
+      }
     }
-  };
+  }, [activePage, showCallouts, showRadar, positionsByYear, flushCalloutSaveQueue, showExportSuccessBanner]);
 
   if (!isOpen) return null;
 
@@ -1196,82 +2043,15 @@ export default function PdfExportModal({
                   Belum ada tahun dipilih
                 </div>
               ) : (
-                pagesData.map((page) => {
-                  const isActive = activePage?.year === page.year;
-                  return (
-                    <button
-                      key={`thumb-${page.year}`}
-                      type="button"
-                      data-sidebar-page={page.year}
-                      onClick={() => handleFocusYearPage(page.year)}
-                      className={`group w-full min-w-0 text-left rounded-xl p-1.5 border transition cursor-pointer ${
-                        isActive
-                          ? 'bg-blue-950/40 border-blue-500 ring-2 ring-blue-500/30 shadow-md'
-                          : 'bg-slate-800/60 border-slate-700/80 hover:border-slate-500 hover:bg-slate-800'
-                      }`}
-                    >
-                      {/* Miniature Map + Dots + Callouts Thumbnail */}
-                      <div className="relative w-full aspect-[3275/1835] bg-white rounded-md overflow-hidden border border-slate-600/60 mb-1.5 hidden md:block">
-                        <img
-                          src="/peta-laa-model5-hd.png?v=model5"
-                          alt={`Thumbnail Tahun ${page.year}`}
-                          className="w-full h-full object-contain pointer-events-none select-none"
-                          draggable={false}
-                        />
-                        <svg
-                          viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
-                          className="absolute inset-0 w-full h-full pointer-events-none"
-                        >
-                          {page.cards.map((card) => (
-                            <g key={`mini-${page.year}-${card.id}`}>
-                              <line
-                                x1={card.startX}
-                                y1={card.startY}
-                                x2={card.radarX}
-                                y2={card.radarY}
-                                stroke="#dc2626"
-                                strokeWidth="8"
-                                opacity="0.7"
-                              />
-                              <circle
-                                cx={card.radarX}
-                                cy={card.radarY}
-                                r="24"
-                                fill="#dc2626"
-                              />
-                              {showCallouts && (
-                                <rect
-                                  x={card.x}
-                                  y={card.y}
-                                  width={card.w}
-                                  height={Math.max(42, card.h)}
-                                  rx="6"
-                                  fill="#ffffff"
-                                  stroke="#334155"
-                                  strokeWidth="7"
-                                />
-                              )}
-                            </g>
-                          ))}
-                        </svg>
-                      </div>
-
-                      {/* Sidebar Page Label */}
-                      <div className="flex items-center justify-between gap-1 px-0.5">
-                        <span
-                          className={`text-[11px] font-extrabold leading-tight ${
-                            isActive ? 'text-blue-300' : 'text-slate-200'
-                          }`}
-                        >
-                          Hal {page.pageIndex} • {page.year}
-                        </span>
-                      </div>
-                      <div className="text-[10px] font-semibold text-slate-400 px-0.5 truncate">
-                        ({page.locationCount} Kotak / {page.totalJobs} Pekerjaan)
-                      </div>
-                    </button>
-                  );
-                })
+                pagesData.map((page) => (
+                  <SidebarPageThumbnail
+                    key={`thumb-${page.year}`}
+                    page={page}
+                    isActive={activePage?.year === page.year}
+                    showCallouts={showCallouts}
+                    onFocusYear={handleFocusYearPage}
+                  />
+                ))
               )}
             </div>
           </aside>
@@ -1312,458 +2092,35 @@ export default function PdfExportModal({
                 </div>
               ) : (
                 <div className="w-full max-w-full flex flex-col items-center gap-6 pb-12">
-                  {pagesData.map((page) => {
-                    const isActive = activePage?.year === page.year;
-                    const pageView = getViewForYear(page.year);
-                    const totalPageScale = fitScale * pageView.zoom;
-                    const stageW = Math.round(CANVAS_W * totalPageScale);
-                    const stageH = Math.round(CANVAS_H * totalPageScale);
-                    const isZoomed = pageView.zoom > MIN_PREVIEW_ZOOM;
-                    const isPanningThis = panningYear === page.year;
-
-                    return (
-                      <section
-                        key={`page-sheet-${page.year}`}
-                        id={`pdf-preview-page-${page.year}`}
-                        data-year-page={page.year}
-                        ref={(el) => {
-                          pageBlockRefs.current[page.year] = el;
-                        }}
-                        onClick={() => setActiveYear(page.year)}
-                        className={`w-full max-w-full rounded-xl bg-slate-900/90 border transition-colors shadow-2xl overflow-hidden ${
-                          isActive
-                            ? 'border-blue-500/80 ring-2 ring-blue-500/20'
-                            : 'border-slate-700/80 hover:border-slate-600'
-                        }`}
-                      >
-                        {/* Sheet Page Header Bar */}
-                        <div className="px-3 sm:px-4 py-2 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
-                                isActive
-                                  ? 'bg-blue-600 text-white'
-                                  : 'bg-slate-800 text-slate-300 border border-slate-700'
-                              }`}
-                            >
-                              Hal {page.pageIndex} / {page.totalPages}
-                            </span>
-                            <h3 className="text-xs sm:text-sm font-black text-white tracking-tight truncate">
-                              HALAMAN {page.pageIndex} — RIWAYAT PEKERJAAN TAHUN {page.year}
-                            </h3>
-                          </div>
-
-                          <div className="flex items-center gap-2 text-[11px] shrink-0">
-                            <span className="font-bold text-slate-300 bg-slate-800/90 px-2 py-0.5 rounded-md border border-slate-700">
-                              {page.locationCount} Kotak • {page.totalJobs} Pekerjaan
-                            </span>
-
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setActiveYear(page.year);
-                                handleDownloadPng(page);
-                              }}
-                              disabled={isExporting}
-                              className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-purple-300 border border-slate-700 font-bold cursor-pointer disabled:opacity-40"
-                              title={`Download PNG Ultra HD Tahun ${page.year}`}
-                            >
-                              <ImageIcon className="w-3 h-3" />
-                              <span>PNG HD</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Fixed Outer Fit-to-Width Viewport Frame (Zoom & Pan happen strictly inside) */}
-                        <div className="p-2 sm:p-3 bg-slate-950/60 flex justify-center">
-                          <div
-                            ref={(el) => {
-                              pageViewportRefs.current[page.year] = el;
-                            }}
-                            data-year-viewport={page.year}
-                            onPointerDown={(e) => handleViewportPointerDown(e, page.year)}
-                            onTouchStart={(e) => handleViewportTouchStart(e, page.year)}
-                            onTouchMove={(e) => handleViewportTouchMove(e, page.year)}
-                            onTouchEnd={handleViewportTouchEnd}
-                            onTouchCancel={handleViewportTouchEnd}
-                            style={{
-                              width: `${viewportW}px`,
-                              height: `${viewportH}px`,
-                              position: 'relative',
-                              flexShrink: 0,
-                              overflow: 'hidden',
-                              touchAction: isZoomed ? 'none' : 'pan-y',
-                              cursor: draggingCard
-                                ? 'grabbing'
-                                : isPanningThis
-                                ? 'grabbing'
-                                : isZoomed
-                                ? 'grab'
-                                : 'default',
-                            }}
-                            className="rounded-sm border border-slate-700/80 bg-white shadow-xl"
-                          >
-                            <div
-                              ref={(el) => {
-                                pagePaperRefs.current[page.year] = el;
-                              }}
-                              style={{
-                                position: 'absolute',
-                                left: `${pageView.panX}px`,
-                                top: `${pageView.panY}px`,
-                                width: `${stageW}px`,
-                                height: `${stageH}px`,
-                              }}
-                              className="bg-white overflow-hidden"
-                            >
-                              {/* 1. Full 100% Base CAD Map rendered at native physical stageW x stageH (NO CSS scale() blur) */}
-                              <img
-                                src="/peta-laa-model5-hd.png?v=model5"
-                                alt={`Peta Wilayah LAA Tahun ${page.year}`}
-                                style={{
-                                  position: 'absolute',
-                                  left: 0,
-                                  top: 0,
-                                  width: `${stageW}px`,
-                                  height: `${stageH}px`,
-                                  objectFit: 'contain',
-                                  pointerEvents: 'none',
-                                  userSelect: 'none',
-                                  imageRendering: 'auto',
-                                }}
-                                draggable={false}
-                              />
-
-                              {/* 2 & 3. Pure Vector SVG Layer (Radar Glow Beacons + Red Orthogonal Elbow Leader Lines) */}
-                              {(showRadar || (showCallouts && page.cards.length > 0)) && (
-                                <svg
-                                  viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
-                                  width={stageW}
-                                  height={stageH}
-                                  className="absolute inset-0 pointer-events-none"
-                                  style={{ zIndex: 20 }}
-                                >
-                                  <defs>
-                                    <radialGradient id={`radarHalo-${page.year}`} cx="50%" cy="50%" r="50%">
-                                      <stop offset="0%" stopColor="#ef4444" stopOpacity="0.4" />
-                                      <stop offset="60%" stopColor="#ef4444" stopOpacity="0.18" />
-                                      <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
-                                    </radialGradient>
-                                  </defs>
-
-                                  {/* Red Radar Dots (pure SVG vector crisp at 100%-1000%) */}
-                                  {showRadar &&
-                                    page.cards.map((card) => {
-                                      const cx = card.radarX;
-                                      const cy = card.radarY;
-                                      const count = card.logs.length;
-                                      return (
-                                        <g key={`radar-${page.year}-${card.id}`} data-radar-dot="true">
-                                          <circle cx={cx} cy={cy} r="22" fill={`url(#radarHalo-${page.year})`} />
-                                          <circle
-                                            cx={cx}
-                                            cy={cy}
-                                            r="14"
-                                            fill="none"
-                                            stroke="#ef4444"
-                                            strokeOpacity="0.8"
-                                            strokeWidth="2"
-                                          />
-                                          <circle
-                                            cx={cx}
-                                            cy={cy}
-                                            r="7"
-                                            fill="#dc2626"
-                                            stroke="#ffffff"
-                                            strokeWidth="2"
-                                          />
-                                          {count > 1 && (
-                                            <g transform={`translate(${cx + 11}, ${cy - 11})`}>
-                                              <circle cx="0" cy="0" r="7.5" fill="#b91c1c" stroke="#ffffff" strokeWidth="1.2" />
-                                              <text
-                                                x="0"
-                                                y="0.5"
-                                                textAnchor="middle"
-                                                dominantBaseline="central"
-                                                fill="#ffffff"
-                                                fontSize="8.5"
-                                                fontWeight="800"
-                                                fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
-                                              >
-                                                {count}
-                                              </text>
-                                            </g>
-                                          )}
-                                        </g>
-                                      );
-                                    })}
-
-                                  {/* Slim Red Orthogonal Elbow Leader Lines */}
-                                  {showCallouts &&
-                                    page.cards.map((card) => {
-                                      const svgPath = getElbowSvgPath(card);
-                                      const beaconRadius = 8;
-                                      const arrowEndY = card.isUpper
-                                        ? card.radarY - beaconRadius
-                                        : card.radarY + beaconRadius;
-                                      const headLen = 5.5;
-                                      const headW = 3.3;
-
-                                      return (
-                                        <g key={`arrow-${page.year}-${card.id}`}>
-                                          <path
-                                            d={svgPath}
-                                            fill="none"
-                                            stroke="#ffffff"
-                                            strokeWidth="2.8"
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                          />
-                                          <path
-                                            d={svgPath}
-                                            fill="none"
-                                            stroke="#dc2626"
-                                            strokeWidth="1.35"
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                          />
-                                          <polygon
-                                            points={
-                                              card.isUpper
-                                                ? `${card.radarX},${arrowEndY} ${card.radarX - headW},${arrowEndY - headLen} ${card.radarX},${arrowEndY - headLen * 0.75} ${card.radarX + headW},${arrowEndY - headLen}`
-                                                : `${card.radarX},${arrowEndY} ${card.radarX - headW},${arrowEndY + headLen} ${card.radarX},${arrowEndY + headLen * 0.75} ${card.radarX + headW},${arrowEndY + headLen}`
-                                            }
-                                            fill="#dc2626"
-                                          />
-                                          <circle cx={card.startX} cy={card.startY} r="2.2" fill="#dc2626" />
-                                          <circle cx={card.startX} cy={card.startY} r="1.0" fill="#ffffff" />
-                                        </g>
-                                      );
-                                    })}
-                                </svg>
-                              )}
-
-                              {/* 4. Native-Font Draggable Callout Cards (0% CSS scale(), subpixel crisp at 100%-1000%) */}
-                              {showCallouts &&
-                                page.cards.map((card) => {
-                                  const isDraggingThis =
-                                    draggingCard?.year === page.year &&
-                                    draggingCard?.id === card.id;
-                                  const trackColor = card.line.color || '#334155';
-                                  const s = totalPageScale;
-
-                                  return (
-                                    <div
-                                      key={`card-${page.year}-${card.id}`}
-                                      data-callout-card="true"
-                                      data-callout-year={page.year}
-                                      data-callout-id={card.id}
-                                      data-cad-x={card.x}
-                                      data-cad-y={card.y}
-                                      onPointerDown={(e) => handleCardPointerDown(e, card, page.year)}
-                                      draggable={false}
-                                      style={{
-                                        position: 'absolute',
-                                        left: `${card.x * s}px`,
-                                        top: `${card.y * s}px`,
-                                        width: `${card.w * s}px`,
-                                        height: `${card.h * s}px`,
-                                        borderRadius: `${Math.max(2, 4 * s)}px`,
-                                        borderWidth: `${Math.max(1, 0.85 * s)}px`,
-                                        cursor: isDraggingThis ? 'grabbing' : 'grab',
-                                        zIndex: isDraggingThis ? 50 : 30,
-                                        touchAction: 'none',
-                                        userSelect: 'none',
-                                      }}
-                                      className={`bg-white border-solid ${
-                                        isDraggingThis
-                                          ? 'ring-2 ring-blue-500 shadow-lg border-blue-500'
-                                          : 'border-slate-300 shadow-md hover:shadow-lg hover:border-slate-400'
-                                      } select-none overflow-hidden flex flex-col transition-shadow`}
-                                    >
-                                      <div
-                                        className="absolute left-0 top-0 bottom-0"
-                                        style={{
-                                          width: `${Math.max(1.5, 2.5 * s)}px`,
-                                          backgroundColor: trackColor,
-                                        }}
-                                      />
-
-                                      <div
-                                        className="bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0"
-                                        style={{
-                                          minHeight: `${(card.headerH || 14) * s}px`,
-                                          padding: `${2.5 * s}px ${5 * s}px ${2.5 * s}px ${7 * s}px`,
-                                          gap: `${3 * s}px`,
-                                        }}
-                                      >
-                                        <div
-                                          className="flex items-center min-w-0 flex-1"
-                                          style={{ gap: `${3 * s}px` }}
-                                        >
-                                          <span
-                                            className="rounded-full shrink-0 border border-white"
-                                            style={{
-                                              width: `${Math.max(2, 5 * s)}px`,
-                                              height: `${Math.max(2, 5 * s)}px`,
-                                              backgroundColor: trackColor,
-                                            }}
-                                          />
-                                          <span
-                                            className="font-bold text-slate-900 whitespace-normal break-words"
-                                            style={{
-                                              fontSize: `${6.8 * s}px`,
-                                              lineHeight: `${8.2 * s}px`,
-                                            }}
-                                            title={card.line.title || card.line.code}
-                                          >
-                                            {card.line.title || card.line.code}
-                                          </span>
-                                        </div>
-                                        <GripVertical
-                                          className="text-slate-400 shrink-0"
-                                          style={{
-                                            width: `${Math.max(5, 10 * s)}px`,
-                                            height: `${Math.max(5, 10 * s)}px`,
-                                          }}
-                                        />
-                                      </div>
-
-                                      <div
-                                        className="flex-1 flex flex-col justify-start bg-white overflow-hidden"
-                                        style={{
-                                          padding: `${3 * s}px ${5 * s}px ${3 * s}px ${7 * s}px`,
-                                        }}
-                                      >
-                                        {card.displayLogs.map((log, idx) => {
-                                          const { actionName, timeLabel, kilometer, description, hasDescription } =
-                                            getCleanLogDetails(log, card.line);
-                                          const itemCategories = detectLogCategories(log);
-
-                                          return (
-                                            <div
-                                              key={idx}
-                                              style={
-                                                idx > 0
-                                                  ? {
-                                                      borderTop: `${Math.max(0.5, 0.7 * s)}px solid rgba(226, 232, 240, 0.85)`,
-                                                      marginTop: `${2 * s}px`,
-                                                      paddingTop: `${2 * s}px`,
-                                                    }
-                                                  : undefined
-                                              }
-                                            >
-                                              <div
-                                                className={
-                                                  itemCategories.length > 0
-                                                    ? 'flex items-start justify-between'
-                                                    : ''
-                                                }
-                                                style={
-                                                  itemCategories.length > 0
-                                                    ? {
-                                                        gap: `${3 * s}px`,
-                                                        minHeight: `${10.5 * s}px`,
-                                                      }
-                                                    : undefined
-                                                }
-                                              >
-                                                <div
-                                                  className="font-bold text-slate-900 whitespace-normal break-words min-w-0 flex-1"
-                                                  style={{
-                                                    fontSize: `${6.4 * s}px`,
-                                                    lineHeight: `${7.6 * s}px`,
-                                                  }}
-                                                  title={actionName}
-                                                >
-                                                  {actionName}
-                                                </div>
-                                                {itemCategories.length > 0 && (
-                                                  <div
-                                                    className="flex items-center shrink-0"
-                                                    style={{ gap: `${1.5 * s}px` }}
-                                                  >
-                                                    {itemCategories.map((cat) => (
-                                                      <CategoryBadgeIcon
-                                                        key={cat.key}
-                                                        category={cat}
-                                                        size={Math.max(6, 10.5 * s)}
-                                                      />
-                                                    ))}
-                                                  </div>
-                                                )}
-                                              </div>
-
-                                              {kilometer && (
-                                                <div
-                                                  className="font-bold text-blue-600 whitespace-normal break-words"
-                                                  style={{
-                                                    fontSize: `${6.0 * s}px`,
-                                                    lineHeight: `${7.2 * s}px`,
-                                                    marginTop: `${1 * s}px`,
-                                                  }}
-                                                  title={kilometer}
-                                                >
-                                                  {kilometer}
-                                                </div>
-                                              )}
-
-                                              {hasDescription && (
-                                                <div
-                                                  className="font-bold text-[#DC2626] whitespace-normal break-words"
-                                                  style={{
-                                                    fontSize: `${6.4 * s}px`,
-                                                    lineHeight: `${7.6 * s}px`,
-                                                    marginTop: `${1 * s}px`,
-                                                  }}
-                                                  title={description}
-                                                >
-                                                  {description}
-                                                </div>
-                                              )}
-
-                                              {timeLabel && (
-                                                <div
-                                                  className="font-bold text-slate-900 whitespace-normal break-words"
-                                                  style={{
-                                                    fontSize: `${6.4 * s}px`,
-                                                    lineHeight: `${7.6 * s}px`,
-                                                    marginTop: `${1 * s}px`,
-                                                  }}
-                                                  title={timeLabel}
-                                                >
-                                                  {timeLabel}
-                                                </div>
-                                              )}
-                                            </div>
-                                          );
-                                        })}
-
-                                        {card.logs.length > 4 && (
-                                          <div
-                                            className="text-center font-semibold italic text-slate-400"
-                                            style={{
-                                              fontSize: `${5.5 * s}px`,
-                                              lineHeight: `${7 * s}px`,
-                                              borderTop: `${Math.max(0.5, 0.7 * s)}px solid rgba(226, 232, 240, 0.85)`,
-                                              marginTop: `${2 * s}px`,
-                                              paddingTop: `${1 * s}px`,
-                                            }}
-                                          >
-                                            + {card.logs.length - 4} pekerjaan lainnya
-                                          </div>
-                                        )}
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                            </div>
-                          </div>
-                        </div>
-                      </section>
-                    );
-                  })}
+                  {pagesData.map((page) => (
+                    <YearPageSheet
+                      key={`page-sheet-${page.year}`}
+                      page={page}
+                      isActive={activePage?.year === page.year}
+                      pageView={viewByYear[page.year] || DEFAULT_PAGE_VIEW}
+                      draggingCardId={draggingCard?.year === page.year ? draggingCard.id : null}
+                      isAnyDraggingCard={Boolean(draggingCard)}
+                      isPanningThis={panningYear === page.year}
+                      isExporting={isExporting}
+                      showCallouts={showCallouts}
+                      showRadar={showRadar}
+                      fitScale={fitScale}
+                      viewportW={viewportW}
+                      viewportH={viewportH}
+                      minZoom={MIN_PREVIEW_ZOOM}
+                      scrollContainerRef={previewContainerRef}
+                      registerPageBlockRef={registerPageBlockRef}
+                      registerPageViewportRef={registerPageViewportRef}
+                      registerPagePaperRef={registerPagePaperRef}
+                      onSelectYear={setActiveYear}
+                      onDownloadPng={handleDownloadPng}
+                      onViewportPointerDown={handleViewportPointerDown}
+                      onViewportTouchStart={handleViewportTouchStart}
+                      onViewportTouchMove={handleViewportTouchMove}
+                      onViewportTouchEnd={handleViewportTouchEnd}
+                      onCardPointerDown={handleCardPointerDown}
+                    />
+                  ))}
                 </div>
               )}
             </div>
