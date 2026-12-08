@@ -1506,18 +1506,55 @@ function releaseCanvasMemory(canvas) {
   } catch {}
 }
 
+let cachedBaseImgPromise = null;
+
 /**
- * Load CAD base map once for fast sequential multi-page Ultra-HD rendering
+ * Yield smoothly to next browser animation frame (with timeout fallback for background tabs)
+ */
+function yieldToUiFrame() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = setTimeout(finish, 32);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        finish();
+      });
+    }
+  });
+}
+
+/**
+ * Load & cache decoded CAD base map once for fast sequential multi-page Ultra-HD exports
  */
 async function loadBaseCadImage() {
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  await new Promise((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('Failed to load base CAD map image'));
-    img.src = '/peta-laa-model5-hd.png?v=model5';
+  if (cachedBaseImgPromise) {
+    return cachedBaseImgPromise;
+  }
+
+  cachedBaseImgPromise = (async () => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Failed to load base CAD map image'));
+      img.src = '/peta-laa-model5-hd.png?v=model5';
+    });
+    if (typeof img.decode === 'function') {
+      await img.decode().catch(() => {});
+    }
+    return img;
+  })().catch((err) => {
+    cachedBaseImgPromise = null;
+    throw err;
   });
-  return img;
+
+  return cachedBaseImgPromise;
 }
 
 /**
@@ -1551,7 +1588,7 @@ export async function downloadMapPdf({
         year: spec.year,
       });
       // Yield to browser UI so progress banner updates cleanly between heavy frames
-      await new Promise((resolve) => setTimeout(resolve, 16));
+      await yieldToUiFrame();
     }
 
     const canvas = await renderUltraHdCanvas({
@@ -1598,6 +1635,7 @@ export async function downloadMapPng({
   onProgress = null,
 }) {
   const { CANVAS_W, CANVAS_H } = VIRTUAL_CANVAS;
+  const baseImg = await loadBaseCadImage();
   const candidateScales = [4.0, 3.0];
   let pngBlob = null;
   let actualW = Math.round(CANVAS_W * 4.0);
@@ -1622,7 +1660,7 @@ export async function downloadMapPng({
             ? `Merender PNG Ultra-HD (${estW.toLocaleString('id-ID')} × ${estH.toLocaleString('id-ID')} px)...`
             : `Menyesuaikan ke mode hemat memori (${estW.toLocaleString('id-ID')} × ${estH.toLocaleString('id-ID')} px)...`,
       });
-      await new Promise((resolve) => setTimeout(resolve, 16));
+      await yieldToUiFrame();
     }
 
     let canvas = null;
@@ -1634,6 +1672,7 @@ export async function downloadMapPng({
         scale: targetScale,
         customCardPositions,
         yearMeta,
+        preloadedBaseImg: baseImg,
       });
 
       if (canvas.width < estW || canvas.height < estH) {
@@ -1694,7 +1733,7 @@ export async function printMapWindow({
     const spec = pageSpecs[i];
     if (typeof onProgress === 'function') {
       onProgress({ currentPage: i + 1, totalPages, year: spec.year });
-      await new Promise((resolve) => setTimeout(resolve, 16));
+      await yieldToUiFrame();
     }
 
     const yearMeta = spec.year

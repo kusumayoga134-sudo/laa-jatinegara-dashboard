@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { BEACON_CATEGORIES, detectLogCategories } from '../utils/workLogHelpers';
 
 export { BEACON_CATEGORIES, detectLogCategories };
@@ -397,7 +397,7 @@ function renderCategorySymbol(key) {
 /**
  * Komponen ikon vektor SVG crisp di dalam lingkaran putih berborder abu-abu tipis (untuk SVG peta)
  */
-export function CategoryBeaconIcon({ category, cx = 0, cy = 0 }) {
+export const CategoryBeaconIcon = memo(function CategoryBeaconIcon({ category, cx = 0, cy = 0 }) {
   if (!category) return null;
 
   return (
@@ -410,12 +410,12 @@ export function CategoryBeaconIcon({ category, cx = 0, cy = 0 }) {
       {renderCategorySymbol(category.key)}
     </g>
   );
-}
+});
 
 /**
  * Komponen badge ikon SVG inline proporsional (untuk kartu DAFTAR SINGKAT PEKERJAAN & Callout Preview PDF)
  */
-export function CategoryBadgeIcon({ category, size = 21, className = '' }) {
+export const CategoryBadgeIcon = memo(function CategoryBadgeIcon({ category, size = 21, className = '' }) {
   if (!category) return null;
 
   return (
@@ -432,4 +432,4 @@ export function CategoryBadgeIcon({ category, size = 21, className = '' }) {
       {renderCategorySymbol(category.key)}
     </svg>
   );
-}
+});
