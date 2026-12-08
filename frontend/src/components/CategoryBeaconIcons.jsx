@@ -347,6 +347,32 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
             candidates.push({ pts, isSplit: false });
           }
         }
+        // Asymmetric compact 2-row shapes for dense hubs (n >= 6) to tuck row2 cleanly past labels
+        if (n >= 6) {
+          for (const topCols of [4, 5]) {
+            if (topCols >= n) continue;
+            const r1 = categories.slice(0, topCols);
+            const r2 = categories.slice(topCols);
+            for (const dx1 of [-24, -12, 0, 12, 20.5, 36]) {
+              for (const dx2 of [0, 20.5, -20.5, 41, -41, 52, -52]) {
+                const pts = [];
+                const s1 = -((r1.length - 1) * STEP) / 2 + dx1;
+                r1.forEach((cat, cIdx) => {
+                  pts.push({ category: cat, cx: dotX + s1 + cIdx * STEP, cy: dotY + baseY });
+                });
+                const s2 = -((r2.length - 1) * STEP) / 2 + dx2;
+                r2.forEach((cat, cIdx) => {
+                  pts.push({
+                    category: cat,
+                    cx: dotX + s2 + cIdx * STEP,
+                    cy: dotY + baseY + dirY * STEP,
+                  });
+                });
+                candidates.push({ pts, isSplit: false });
+              }
+            }
+          }
+        }
       }
     }
 
