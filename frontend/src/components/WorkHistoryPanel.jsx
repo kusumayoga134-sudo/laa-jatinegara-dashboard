@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, memo } from 'react';
 import {
   PlusCircle,
   Edit3,
@@ -70,6 +70,40 @@ export function getColorBadgeClass(hex) {
   return 'bg-slate-50 text-slate-800 border-slate-300';
 }
 
+// Pre-built O(1) lookup indexes for instant color & coordinate resolution
+const MAP_LOC_BY_ID = new Map();
+const MAP_LOC_BY_KEY = new Map();
+const MAP_LOC_BY_ALPHA = new Map();
+const TRACK_LINE_BY_ID = new Map();
+const LINE_COLOR_CACHE = new Map();
+
+ALL_MAP_LOCATIONS.forEach((loc) => {
+  if (!loc) return;
+  const idLower = (loc.id || '').toLowerCase();
+  const codeLower = (loc.code || '').toLowerCase();
+  const titleLower = (loc.title || '').toLowerCase();
+  if (idLower && !MAP_LOC_BY_ID.has(idLower)) MAP_LOC_BY_ID.set(idLower, loc);
+  [idLower, codeLower, titleLower].forEach((val) => {
+    if (!val) return;
+    if (!MAP_LOC_BY_KEY.has(val)) MAP_LOC_BY_KEY.set(val, loc);
+    const clean = val.replace(/\s+/g, ' ');
+    if (clean && !MAP_LOC_BY_KEY.has(clean)) MAP_LOC_BY_KEY.set(clean, loc);
+    const alpha = val.replace(/[^a-z0-9]/g, '');
+    if (alpha && !MAP_LOC_BY_ALPHA.has(alpha)) MAP_LOC_BY_ALPHA.set(alpha, loc);
+  });
+});
+
+ALL_TRACK_LINES.forEach((line) => {
+  if (line?.id && !TRACK_LINE_BY_ID.has(line.id)) {
+    TRACK_LINE_BY_ID.set(line.id, line);
+  }
+});
+
+function formatActionName(action) {
+  if (!action) return 'Pekerjaan Pemeliharaan';
+  return action.replace(/_/g, ' ');
+}
+
 export function getLineColorInfo(targetCode = '', description = '', targetId = '') {
   const rawCode = (targetCode || '').trim();
   const rawDesc = (description || '').trim();
@@ -83,18 +117,24 @@ export function getLineColorInfo(targetCode = '', description = '', targetId = '
     };
   }
 
-  // 0. Strict Target ID Match in Master ALL_MAP_LOCATIONS (Highest Priority)
+  const cacheKey = `${rawId}||${rawCode}||${rawDesc.slice(0, 60)}`;
+  const cached = LINE_COLOR_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  // 0. Strict Target ID Match in O(1) Map Index (Highest Priority)
   if (rawId) {
-    const byId = ALL_MAP_LOCATIONS.find((loc) => loc && (loc.id || '').toLowerCase() === rawId.toLowerCase());
+    const byId = MAP_LOC_BY_ID.get(rawId.toLowerCase());
     if (byId && byId.color) {
       const colorName = getColorName(byId.color);
       const displayTitle = byId.title || byId.code || rawCode;
       const label = colorName ? `${displayTitle} (${colorName})` : displayTitle;
-      return {
+      const result = {
         color: byId.color,
         label,
         badgeClass: getColorBadgeClass(byId.color),
       };
+      if (LINE_COLOR_CACHE.size < 1000) LINE_COLOR_CACHE.set(cacheKey, result);
+      return result;
     }
   }
 
@@ -102,28 +142,12 @@ export function getLineColorInfo(targetCode = '', description = '', targetId = '
   const cleanTc = normTc.replace(/\s+/g, ' ');
   const alphaTc = normTc.replace(/[^a-z0-9]/g, '');
 
-  // 1. Direct Exact Match in Master ALL_MAP_LOCATIONS (id, code, title)
-  let matched = ALL_MAP_LOCATIONS.find((loc) => {
-    if (!loc) return false;
-    const lId = (loc.id || '').toLowerCase();
-    const lCode = (loc.code || '').toLowerCase();
-    const lTitle = (loc.title || '').toLowerCase();
-    return (
-      (lId && (lId === normTc || lId.replace(/\s+/g, ' ') === cleanTc)) ||
-      (lCode && (lCode === normTc || lCode.replace(/\s+/g, ' ') === cleanTc)) ||
-      (lTitle && (lTitle === normTc || lTitle.replace(/\s+/g, ' ') === cleanTc))
-    );
-  });
+  // 1. O(1) Direct Exact Match in Master ALL_MAP_LOCATIONS (id, code, title)
+  let matched = MAP_LOC_BY_KEY.get(normTc) || MAP_LOC_BY_KEY.get(cleanTc) || null;
 
-  // 2. Direct Alphanumeric Exact Match (immune to punctuation, hyphens, brackets)
+  // 2. O(1) Direct Alphanumeric Exact Match (immune to punctuation, hyphens, brackets)
   if (!matched && alphaTc) {
-    matched = ALL_MAP_LOCATIONS.find((loc) => {
-      if (!loc) return false;
-      const aId = (loc.id || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const aCode = (loc.code || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const aTitle = (loc.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      return (aId && aId === alphaTc) || (aCode && aCode === alphaTc) || (aTitle && aTitle === alphaTc);
-    });
+    matched = MAP_LOC_BY_ALPHA.get(alphaTc) || null;
   }
 
   // 3. Match via Smart SchematicViewer findBestLineForLog / matchLineLogs (single source of truth with map radar beacons)
@@ -192,61 +216,172 @@ export function getLineColorInfo(targetCode = '', description = '', targetId = '
     }
   }
 
+  let finalResult = null;
+
   // 5. If Matched in Master ALL_MAP_LOCATIONS, return authentic CAD DWG color & label
   if (matched && matched.color) {
     const colorName = getColorName(matched.color);
     const displayTitle = matched.title || matched.code || rawCode;
     const label = colorName ? `${displayTitle} (${colorName})` : displayTitle;
-    return {
+    finalResult = {
       color: matched.color,
       label,
       badgeClass: getColorBadgeClass(matched.color),
     };
+  } else {
+    // 6. Station-Level Safe Fallback (only for generic non-specific station names)
+    const descUpper = rawDesc.toUpperCase();
+    const codeUpper = rawCode.toUpperCase();
+    const combinedUpper = `${codeUpper} ${descUpper}`;
+
+    if (combinedUpper.includes('BEKASI TIMUR') || combinedUpper.includes('BKT')) {
+      finalResult = { color: '#ec1f24', label: 'Percabangan Bekasi Timur (Merah)', badgeClass: 'bg-red-50 text-red-800 border-red-300' };
+    } else if (combinedUpper.includes('BEKASI') || combinedUpper.includes('BKS')) {
+      finalResult = { color: '#ec1f24', label: 'St. Bekasi (Merah)', badgeClass: 'bg-red-50 text-red-800 border-red-300' };
+    } else if (combinedUpper.includes('KRANJI') || combinedUpper.includes('KRI')) {
+      finalResult = { color: '#00bfff', label: 'St. Kranji (Biru Langit)', badgeClass: 'bg-cyan-50 text-cyan-800 border-cyan-300' };
+    } else if (combinedUpper.includes('CAKUNG') || combinedUpper.includes('CUK')) {
+      finalResult = { color: '#8a6ddd', label: 'St. Cakung (Ungu)', badgeClass: 'bg-purple-50 text-purple-800 border-purple-300' };
+    } else if (combinedUpper.includes('KLENDER BARU') || combinedUpper.includes('KLDB')) {
+      finalResult = { color: '#ff0000', label: 'St. Klender Baru (Merah)', badgeClass: 'bg-red-50 text-red-800 border-red-300' };
+    } else if (combinedUpper.includes('BUARAN') || combinedUpper.includes('BUA')) {
+      finalResult = { color: '#00ff00', label: 'St. Buaran (Hijau)', badgeClass: 'bg-lime-50 text-lime-800 border-lime-300' };
+    } else if (combinedUpper.includes('KLENDER') || combinedUpper.includes('KLD')) {
+      finalResult = { color: '#0000ff', label: 'St. Klender (Biru)', badgeClass: 'bg-blue-50 text-blue-800 border-blue-300' };
+    } else if (combinedUpper.includes('PONDOK JATI') || combinedUpper.includes('POK')) {
+      finalResult = { color: '#ff00ff', label: 'St. Pondok Jati (Magenta)', badgeClass: 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300' };
+    } else if (combinedUpper.includes('KRAMAT') || combinedUpper.includes('KPB')) {
+      finalResult = { color: '#ff0000', label: 'Percabangan Kramat (Merah)', badgeClass: 'bg-red-50 text-red-800 border-red-300' };
+    } else if (combinedUpper.includes('JATINEGARA') || combinedUpper.includes('JNG')) {
+      finalResult = { color: '#139a47', label: 'St. Jatinegara (Hijau)', badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-300' };
+    } else {
+      // 7. General Default Fallback
+      finalResult = {
+        color: '#2563eb',
+        label: 'Lintas LAA 1.9',
+        badgeClass: 'bg-blue-50 text-blue-800 border-blue-300',
+      };
+    }
   }
 
-  // 6. Station-Level Safe Fallback (only for generic non-specific station names)
-  const descUpper = rawDesc.toUpperCase();
-  const codeUpper = rawCode.toUpperCase();
-  const combinedUpper = `${codeUpper} ${descUpper}`;
-
-  if (combinedUpper.includes('BEKASI TIMUR') || combinedUpper.includes('BKT')) {
-    return { color: '#ec1f24', label: 'Percabangan Bekasi Timur (Merah)', badgeClass: 'bg-red-50 text-red-800 border-red-300' };
-  }
-  if (combinedUpper.includes('BEKASI') || combinedUpper.includes('BKS')) {
-    return { color: '#ec1f24', label: 'St. Bekasi (Merah)', badgeClass: 'bg-red-50 text-red-800 border-red-300' };
-  }
-  if (combinedUpper.includes('KRANJI') || combinedUpper.includes('KRI')) {
-    return { color: '#00bfff', label: 'St. Kranji (Biru Langit)', badgeClass: 'bg-cyan-50 text-cyan-800 border-cyan-300' };
-  }
-  if (combinedUpper.includes('CAKUNG') || combinedUpper.includes('CUK')) {
-    return { color: '#8a6ddd', label: 'St. Cakung (Ungu)', badgeClass: 'bg-purple-50 text-purple-800 border-purple-300' };
-  }
-  if (combinedUpper.includes('KLENDER BARU') || combinedUpper.includes('KLDB')) {
-    return { color: '#ff0000', label: 'St. Klender Baru (Merah)', badgeClass: 'bg-red-50 text-red-800 border-red-300' };
-  }
-  if (combinedUpper.includes('BUARAN') || combinedUpper.includes('BUA')) {
-    return { color: '#00ff00', label: 'St. Buaran (Hijau)', badgeClass: 'bg-lime-50 text-lime-800 border-lime-300' };
-  }
-  if (combinedUpper.includes('KLENDER') || combinedUpper.includes('KLD')) {
-    return { color: '#0000ff', label: 'St. Klender (Biru)', badgeClass: 'bg-blue-50 text-blue-800 border-blue-300' };
-  }
-  if (combinedUpper.includes('PONDOK JATI') || combinedUpper.includes('POK')) {
-    return { color: '#ff00ff', label: 'St. Pondok Jati (Magenta)', badgeClass: 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300' };
-  }
-  if (combinedUpper.includes('KRAMAT') || combinedUpper.includes('KPB')) {
-    return { color: '#ff0000', label: 'Percabangan Kramat (Merah)', badgeClass: 'bg-red-50 text-red-800 border-red-300' };
-  }
-  if (combinedUpper.includes('JATINEGARA') || combinedUpper.includes('JNG')) {
-    return { color: '#139a47', label: 'St. Jatinegara (Hijau)', badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-300' };
-  }
-
-  // 7. General Default Fallback
-  return {
-    color: '#2563eb',
-    label: 'Lintas LAA 1.9',
-    badgeClass: 'bg-blue-50 text-blue-800 border-blue-300',
-  };
+  if (LINE_COLOR_CACHE.size < 1000) LINE_COLOR_CACHE.set(cacheKey, finalResult);
+  return finalResult;
 }
+
+const WorkHistoryLogCard = memo(function WorkHistoryLogCard({
+  log,
+  isAllLogsMode,
+  isAdmin,
+  onOpenEdit,
+  onRequestDelete,
+}) {
+  const lineInfo = getLineColorInfo(log.targetCode, log.description, log.targetId);
+  const matchedLine = (log.targetId && TRACK_LINE_BY_ID.get(log.targetId)) || null;
+  const { label: timeLabel } = resolveLogTime(log);
+  const kmLabel = resolveLogKilometer(log, matchedLine);
+  const descText = resolveLogDescription(log);
+  const showDesc = hasRealDescription(log);
+  const itemCategories = detectLogCategories(log);
+
+  return (
+    <div className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-3 sm:p-3.5 shadow-2xs hover:shadow-xs transition-all space-y-2 relative overflow-hidden group">
+      {/* Glowing Left Accent Strip matching exact AutoCAD line color on map */}
+      <div
+        className="absolute top-0 bottom-0 left-0 w-1.5 group-hover:w-2 transition-all"
+        style={{
+          backgroundColor: lineInfo.color,
+          boxShadow: `0 0 8px ${lineInfo.color}80`,
+        }}
+      />
+
+      {/* Penanda Lokasi Tunggal (HANYA di Daftar Riwayat Seluruh Lintas, dihapus di mode Lokasi) */}
+      {isAllLogsMode && (
+        <div className="pl-1.5 pb-0.5 flex items-center">
+          <span
+            className="px-2 py-0.5 rounded-md text-[10.5px] font-mono font-extrabold inline-flex items-center space-x-1.5 shadow-2xs max-w-full"
+            style={{
+              backgroundColor: `${lineInfo.color}15`,
+              color: '#0f172a',
+              border: `1px solid ${lineInfo.color}60`,
+            }}
+            title={log.targetCode || lineInfo.label || 'LAA 1.9'}
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0 shadow-2xs"
+              style={{
+                backgroundColor: lineInfo.color,
+                boxShadow: `0 0 4px ${lineInfo.color}`,
+              }}
+            />
+            <span className="truncate">{log.targetCode || lineInfo.label || 'LAA 1.9'}</span>
+          </span>
+        </div>
+      )}
+
+      {/* Isi Kartu: Tepat 4 Baris Berurutan Persis DAFTAR SINGKAT PEKERJAAN */}
+      <div className="pl-1.5 space-y-1">
+        {/* Baris 1: Nama Pekerjaan + Ikon Kategori (Acuan Utama) */}
+        <div className="flex items-start justify-between gap-2">
+          <h4 className="text-xs sm:text-[13px] font-bold text-slate-900 leading-snug min-w-0">
+            {formatActionName(log.actionType)}
+          </h4>
+          {itemCategories.length > 0 && (
+            <div className="flex items-center gap-1 shrink-0 pt-0.5" data-history-category-icons="true">
+              {itemCategories.map((cat) => (
+                <span key={cat.key} title={cat.label} className="inline-flex shrink-0">
+                  <CategoryBadgeIcon category={cat} size={21} />
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Baris 2: Lokasi Pekerjaan / Kilometer (Warna biru bersih, 100% sama dengan header KM popup) */}
+        {kmLabel && (
+          <span className="text-[11px] sm:text-xs text-blue-600 font-mono font-bold block leading-snug">
+            {kmLabel}
+          </span>
+        )}
+
+        {/* Baris 3: Uraian (Merah cerah #DC2626, font/ukuran/bold sama dengan Nama Pekerjaan, sembunyikan bila kosong/'-') */}
+        {showDesc && (
+          <div className="text-xs sm:text-[13px] font-bold text-[#DC2626] leading-snug break-words">
+            {descText}
+          </div>
+        )}
+
+        {/* Baris 4: Waktu Pekerjaan (Sama 100% dengan Nama Pekerjaan, tanpa ikon jam/monospace) */}
+        {timeLabel && (
+          <div className="text-xs sm:text-[13px] font-bold text-slate-900 leading-snug">
+            {timeLabel}
+          </div>
+        )}
+      </div>
+
+      {/* Admin Action Row (Edit & Delete) */}
+      {isAdmin && (
+        <div className="flex items-center justify-end text-xs text-slate-500 pt-1.5 border-t border-slate-100 pl-1.5 space-x-1">
+          <button
+            onClick={() => onOpenEdit(log)}
+            className="text-blue-600 hover:text-blue-800 hover:bg-blue-50 py-0.5 px-2 rounded-lg text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+            title="Edit Catatan Pekerjaan"
+          >
+            <Edit3 className="w-3 h-3" />
+            <span>Edit</span>
+          </button>
+          <button
+            onClick={() => onRequestDelete(log.id)}
+            className="text-rose-600 hover:text-rose-800 hover:bg-rose-50 py-0.5 px-2 rounded-lg text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+            title="Hapus Catatan Pekerjaan"
+          >
+            <Trash2 className="w-3 h-3" />
+            <span>Hapus</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
 
 export default function WorkHistoryPanel({
   locationData,
@@ -344,11 +479,23 @@ export default function WorkHistoryPanel({
     }
   };
 
+  const filterScrollTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (filterScrollTimerRef.current) clearTimeout(filterScrollTimerRef.current);
+    };
+  }, []);
+
   const scrollFilter = (direction) => {
     const el = stationFilterScrollRef.current;
     if (!el) return;
     el.scrollBy({ left: direction === 'left' ? -120 : 120, behavior: 'smooth' });
-    setTimeout(checkFilterScroll, 250);
+    if (filterScrollTimerRef.current) clearTimeout(filterScrollTimerRef.current);
+    filterScrollTimerRef.current = setTimeout(() => {
+      filterScrollTimerRef.current = null;
+      checkFilterScroll();
+    }, 250);
   };
 
   // Close auto-suggest when clicked outside (safe check against detached DOM nodes)
@@ -403,13 +550,12 @@ export default function WorkHistoryPanel({
     [formData.actionType, formData.description]
   );
 
-  if (!locationData) return null;
-
-  const locationCode = locationData.code || locationData.name || '';
-  const locationTitle = locationData.title || locationData.name || locationCode;
+  const locationCode = locationData?.code || locationData?.name || '';
+  const locationTitle = locationData?.title || locationData?.name || locationCode;
 
   // Filter logs relevant to location or station (100% synchronized with map radar dots & hover cards)
   const matchingLogs = useMemo(() => {
+    if (!locationData) return [];
     // 1. All Logs Mode (Seluruh Lintas / Filter per Stasiun)
     if (isAllLogsMode) {
       if (stationFilter === 'ALL') return logs;
@@ -474,24 +620,51 @@ export default function WorkHistoryPanel({
     return [];
   }, [logs, locationData, isAllLogsMode, stationFilter]);
 
-  const filteredLogs = matchingLogs.filter((log) => {
-    if (!searchQuery.trim()) return true;
+  const filteredLogs = useMemo(() => {
+    if (!searchQuery.trim()) return matchingLogs;
     const q = searchQuery.toLowerCase();
-    const { label: timeLabel } = resolveLogTime(log);
-    const kmLabel = resolveLogKilometer(log);
-    return (
-      (log.targetCode && log.targetCode.toLowerCase().includes(q)) ||
-      (log.actionType && log.actionType.toLowerCase().includes(q)) ||
-      (kmLabel && kmLabel.toLowerCase().includes(q)) ||
-      (timeLabel && timeLabel.toLowerCase().includes(q)) ||
-      (log.description && log.description.toLowerCase().includes(q))
-    );
-  });
+    return matchingLogs.filter((log) => {
+      const { label: timeLabel } = resolveLogTime(log);
+      const kmLabel = resolveLogKilometer(log);
+      return (
+        (log.targetCode && log.targetCode.toLowerCase().includes(q)) ||
+        (log.actionType && log.actionType.toLowerCase().includes(q)) ||
+        (kmLabel && kmLabel.toLowerCase().includes(q)) ||
+        (timeLabel && timeLabel.toLowerCase().includes(q)) ||
+        (log.description && log.description.toLowerCase().includes(q))
+      );
+    });
+  }, [matchingLogs, searchQuery]);
 
-  const formatActionName = (action) => {
-    if (!action) return 'Pekerjaan Pemeliharaan';
-    return action.replace(/_/g, ' ');
-  };
+  // Open Form to Edit Existing Work Log (stable ref for memoized cards)
+  const handleOpenEdit = useCallback((log) => {
+    setEditingLogId(log.id);
+    let resolvedTargetId = log.targetId || '';
+    let bestLine = null;
+    if (!resolvedTargetId) {
+      bestLine = findBestLineForLog(log, ALL_TRACK_LINES);
+      if (bestLine && bestLine.id) resolvedTargetId = bestLine.id;
+    } else {
+      bestLine = TRACK_LINE_BY_ID.get(resolvedTargetId) || null;
+    }
+    const { tahun, bulan } = resolveLogTime(log);
+    const resolvedKm = resolveLogKilometer(log, bestLine);
+    const rawDesc = resolveLogDescription(log);
+
+    setFormData({
+      tahun: tahun ? parseInt(tahun, 10) : getDefaultYear(),
+      bulan: bulan || getDefaultMonth(),
+      actionType: log.actionType || '',
+      targetCode: log.targetCode || '',
+      targetId: resolvedTargetId,
+      kilometer: resolvedKm,
+      description: rawDesc === '-' ? '' : rawDesc,
+    });
+    setSuggestSearchQuery('');
+    setIsFormOpen(true);
+  }, []);
+
+  if (!locationData) return null;
 
   // Close Form and clean up
   const handleCloseForm = () => {
@@ -524,34 +697,6 @@ export default function WorkHistoryPanel({
       targetId: matchedLoc?.id || initialId,
       kilometer: initialKm,
       description: '',
-    });
-    setSuggestSearchQuery('');
-    setIsFormOpen(true);
-  };
-
-  // Open Form to Edit Existing Work Log
-  const handleOpenEdit = (log) => {
-    setEditingLogId(log.id);
-    let resolvedTargetId = log.targetId || '';
-    let bestLine = null;
-    if (!resolvedTargetId) {
-      bestLine = findBestLineForLog(log, ALL_TRACK_LINES);
-      if (bestLine && bestLine.id) resolvedTargetId = bestLine.id;
-    } else {
-      bestLine = ALL_TRACK_LINES.find((l) => l.id === resolvedTargetId) || null;
-    }
-    const { tahun, bulan } = resolveLogTime(log);
-    const resolvedKm = resolveLogKilometer(log, bestLine);
-    const rawDesc = resolveLogDescription(log);
-
-    setFormData({
-      tahun: tahun ? parseInt(tahun, 10) : getDefaultYear(),
-      bulan: bulan || getDefaultMonth(),
-      actionType: log.actionType || '',
-      targetCode: log.targetCode || '',
-      targetId: resolvedTargetId,
-      kilometer: resolvedKm,
-      description: rawDesc === '-' ? '' : rawDesc,
     });
     setSuggestSearchQuery('');
     setIsFormOpen(true);
@@ -842,119 +987,16 @@ export default function WorkHistoryPanel({
               </p>
             </div>
           ) : (
-            filteredLogs.map((log) => {
-              // Resolve authentic AutoCAD map color & 5 structured fields
-              const lineInfo = getLineColorInfo(log.targetCode, log.description, log.targetId);
-              const matchedLine = (log.targetId && ALL_TRACK_LINES.find((l) => l.id === log.targetId)) || null;
-              const { label: timeLabel } = resolveLogTime(log);
-              const kmLabel = resolveLogKilometer(log, matchedLine);
-              const descText = resolveLogDescription(log);
-              const showDesc = hasRealDescription(log);
-              const itemCategories = detectLogCategories(log);
-
-              return (
-                <div
-                  key={log.id}
-                  className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-3 sm:p-3.5 shadow-2xs hover:shadow-xs transition-all space-y-2 relative overflow-hidden group"
-                >
-                  {/* Glowing Left Accent Strip matching exact AutoCAD line color on map */}
-                  <div
-                    className="absolute top-0 bottom-0 left-0 w-1.5 group-hover:w-2 transition-all"
-                    style={{
-                      backgroundColor: lineInfo.color,
-                      boxShadow: `0 0 8px ${lineInfo.color}80`,
-                    }}
-                  />
-
-                  {/* Penanda Lokasi Tunggal (HANYA di Daftar Riwayat Seluruh Lintas, dihapus di mode Lokasi) */}
-                  {isAllLogsMode && (
-                    <div className="pl-1.5 pb-0.5 flex items-center">
-                      <span
-                        className="px-2 py-0.5 rounded-md text-[10.5px] font-mono font-extrabold inline-flex items-center space-x-1.5 shadow-2xs max-w-full"
-                        style={{
-                          backgroundColor: `${lineInfo.color}15`,
-                          color: '#0f172a',
-                          border: `1px solid ${lineInfo.color}60`,
-                        }}
-                        title={log.targetCode || lineInfo.label || 'LAA 1.9'}
-                      >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0 shadow-2xs"
-                          style={{
-                            backgroundColor: lineInfo.color,
-                            boxShadow: `0 0 4px ${lineInfo.color}`,
-                          }}
-                        />
-                        <span className="truncate">{log.targetCode || lineInfo.label || 'LAA 1.9'}</span>
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Isi Kartu: Tepat 4 Baris Berurutan Persis DAFTAR SINGKAT PEKERJAAN */}
-                  <div className="pl-1.5 space-y-1">
-                    {/* Baris 1: Nama Pekerjaan + Ikon Kategori (Acuan Utama) */}
-                    <div className="flex items-start justify-between gap-2">
-                      <h4 className="text-xs sm:text-[13px] font-bold text-slate-900 leading-snug min-w-0">
-                        {formatActionName(log.actionType)}
-                      </h4>
-                      {itemCategories.length > 0 && (
-                        <div className="flex items-center gap-1 shrink-0 pt-0.5" data-history-category-icons="true">
-                          {itemCategories.map((cat) => (
-                            <span key={cat.key} title={cat.label} className="inline-flex shrink-0">
-                              <CategoryBadgeIcon category={cat} size={21} />
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Baris 2: Lokasi Pekerjaan / Kilometer (Warna biru bersih, 100% sama dengan header KM popup) */}
-                    {kmLabel && (
-                      <span className="text-[11px] sm:text-xs text-blue-600 font-mono font-bold block leading-snug">
-                        {kmLabel}
-                      </span>
-                    )}
-
-                    {/* Baris 3: Uraian (Merah cerah #DC2626, font/ukuran/bold sama dengan Nama Pekerjaan, sembunyikan bila kosong/'-') */}
-                    {showDesc && (
-                      <div className="text-xs sm:text-[13px] font-bold text-[#DC2626] leading-snug break-words">
-                        {descText}
-                      </div>
-                    )}
-
-                    {/* Baris 4: Waktu Pekerjaan (Sama 100% dengan Nama Pekerjaan, tanpa ikon jam/monospace) */}
-                    {timeLabel && (
-                      <div className="text-xs sm:text-[13px] font-bold text-slate-900 leading-snug">
-                        {timeLabel}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Admin Action Row (Edit & Delete) */}
-                  {isAdmin && (
-                    <div className="flex items-center justify-end text-xs text-slate-500 pt-1.5 border-t border-slate-100 pl-1.5 space-x-1">
-                      <button
-                        onClick={() => handleOpenEdit(log)}
-                        className="text-blue-600 hover:text-blue-800 hover:bg-blue-50 py-0.5 px-2 rounded-lg text-xs font-bold flex items-center gap-1 transition cursor-pointer"
-                        title="Edit Catatan Pekerjaan"
-                      >
-                        <Edit3 className="w-3 h-3" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        onClick={() => setDeleteConfirmId(log.id)}
-                        className="text-rose-600 hover:text-rose-800 hover:bg-rose-50 py-0.5 px-2 rounded-lg text-xs font-bold flex items-center gap-1 transition cursor-pointer"
-                        title="Hapus Catatan Pekerjaan"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Hapus</span>
-                      </button>
-                    </div>
-                  )}
-
-                </div>
-              );
-            })
+            filteredLogs.map((log) => (
+              <WorkHistoryLogCard
+                key={log.id}
+                log={log}
+                isAllLogsMode={isAllLogsMode}
+                isAdmin={isAdmin}
+                onOpenEdit={handleOpenEdit}
+                onRequestDelete={setDeleteConfirmId}
+              />
+            ))
           )}
         </div>
 
