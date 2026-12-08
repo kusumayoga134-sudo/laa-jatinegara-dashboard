@@ -63,7 +63,10 @@ export function getCleanLogDetails(log, line = null) {
     .replace(/_/g, ' ')
     .trim();
 
-  const label = [bulan, tahun].filter(Boolean).join(' ').trim() || String(tahun);
+  const { tahun, bulan, label: timeLabel } = resolveLogTime(log);
+  const kilometer = resolveLogKilometer(log, line);
+  const description = resolveLogDescription(log);
+  const hasDescription = hasRealDescription(log);
   const lokasi = (log?.targetCode || line?.title || line?.code || 'Lintas LAA 1.9').trim();
 
   return {
