@@ -140,7 +140,11 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     .map((entry) => {
       const idLower = String(entry.line?.id || '').toLowerCase();
       const categories = detectBeaconCategories(entry.logs);
-      const isApparatus = idLower.startsWith('frp_') || idLower.startsWith('wesel_') || idLower.startsWith('ds_');
+      const isApparatus =
+        idLower.startsWith('frp_') ||
+        idLower.startsWith('wesel_') ||
+        idLower.startsWith('ds_') ||
+        idLower.startsWith('overlap_');
       const isSandwiched = detectSandwichedTrack(entry.center.x, entry.center.y, entry.line?.id);
       return {
         ...entry,
@@ -173,19 +177,22 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     let labelOverlapArea = 0;
     let railTouchPenalty = 0;
 
+    const maxDistLimit = pts.length >= 6 ? 84 : 74;
+    const maxCentroidLimit = pts.length >= 6 ? 60 : 54;
+
     for (let i = 0; i < pts.length; i += 1) {
       const { cx, cy } = pts[i];
       if (cx < 14 || cx > 3261 || cy < 14 || cy > 1821) return null;
 
       const distParent = Math.hypot(cx - dotX, cy - dotY);
       if (distParent < ICON_R + 8.8) return null;
-      if (distParent > 74) return null;
+      if (distParent > maxDistLimit) return null;
       if (distParent > maxDist) maxDist = distParent;
 
       sumX += cx;
       sumY += cy;
 
-      // Reject crossing another continuous track rail between radar dot and icon center
+      // Reject crossing another separate neighbor track rail between radar dot and icon center
       for (let sIdx = 0; sIdx < TRACK_BARRIER_SEGMENTS.length; sIdx += 1) {
         const [sx1, sy1, sx2, sy2, segId] = TRACK_BARRIER_SEGMENTS[sIdx];
         if (segId === selfId) continue;
@@ -195,6 +202,10 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
           Math.max(cy, dotY) < Math.min(sy1, sy2) - 12 ||
           Math.min(cy, dotY) > Math.max(sy1, sy2) + 12
         ) {
+          continue;
+        }
+        // Skip co-incident rails directly passing through this radar's own junction point
+        if (pointToSegDist(dotX, dotY, sx1, sy1, sx2, sy2) < 9) {
           continue;
         }
         if (segmentsIntersect(dotX, dotY, cx, cy, sx1, sy1, sx2, sy2)) {
@@ -248,7 +259,7 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     const centroidX = sumX / pts.length;
     const centroidY = sumY / pts.length;
     const centroidDist = Math.hypot(centroidX - dotX, centroidY - dotY);
-    if (centroidDist > 54) return null;
+    if (centroidDist > maxCentroidLimit) return null;
 
     // Hard outward clamp for non-sandwiched corridor/outer tracks: NEVER jump into the middle corridor gap
     if (!allowOpposite) {
@@ -302,10 +313,10 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     const n = categories.length;
     const candidates = [];
 
-    const dxShifts = [0, -14, 14, -26, 26, -38, 38, -50, 50];
+    const dxShifts = [0, -14, 14, -26, 26, -38, 38, -50, 50, -62, 62];
     const upYs = [-20.5, -24, -28, -32.5, -37];
     const downYs = [20.5, 24, 28, 32.5, 37];
-    const allowOpposite = isSandwiched || isApparatus;
+    const allowOpposite = isSandwiched || (isApparatus && !String(line?.id || '').toLowerCase().startsWith('overlap_'));
 
     const yList =
       primaryDir === 'LEFT' || primaryDir === 'RIGHT'
@@ -340,7 +351,7 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     }
 
     // 2. Vertical & lateral clusters (LEFT / RIGHT of dot — ideal for NASPAN 8B, FRP, wesel, sandwiched tracks)
-    if (primaryDir === 'LEFT' || primaryDir === 'RIGHT' || isSandwiched || isApparatus || n <= 3) {
+    if (primaryDir === 'LEFT' || primaryDir === 'RIGHT' || isSandwiched || isApparatus) {
       const xBases =
         primaryDir === 'LEFT'
           ? [-21, -25, -31, 21]
@@ -349,7 +360,10 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
           : [-22, 22, -28, 28];
       const rowCaps = n <= 3 ? [n, 2] : [3, 2, 4];
       const uniqRowCaps = Array.from(new Set(rowCaps));
-      const yFlanks = [0, -12, 12, -21, 21];
+      const yFlanks =
+        primaryDir === 'LEFT' || primaryDir === 'RIGHT' || isApparatus
+          ? [0, -12, 12, -21, 21]
+          : [-18, 18, -22, 22];
 
       for (const baseX of xBases) {
         const dirX = baseX < 0 ? -1 : 1;
