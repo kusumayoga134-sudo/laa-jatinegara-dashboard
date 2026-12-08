@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback, memo } from 'react';
 import {
   ZoomIn,
   ZoomOut,
@@ -5634,7 +5634,307 @@ export const computeLinesWithLogs = (logs = []) => {
   return list;
 };
 
-export default function SchematicViewer({
+const REGULAR_TRACK_LINES = ALL_TRACK_LINES.filter((line) => !line.isDot);
+const DOT_TRACK_LINES = ALL_TRACK_LINES.filter((line) => line.isDot);
+
+const RegularTrackLineItem = memo(function RegularTrackLineItem({
+  line,
+  isHighlighted,
+  onHover,
+  onSelect,
+}) {
+  let glowContent = null;
+  if (isHighlighted) {
+    const isAirSection = line.code === 'AIR SECTION (AS)' || line.id.startsWith('overlap_as_');
+    const isMechanicalApparatus =
+      line.category === 'DISCONNECTING SWITCH (DS)' ||
+      line.category === 'SECTION INSULATOR (FRP)' ||
+      line.id.startsWith('ds_') ||
+      line.id.startsWith('frp_');
+    const isBlackApparatusOrDivider = isMechanicalApparatus || isAirSection || line.color === '#000000';
+
+    const strokeCol = isBlackApparatusOrDivider ? '#000000' : line.color;
+    const outerStrokeCol = isBlackApparatusOrDivider ? '#ffffff' : line.color;
+    const outerWidth = isAirSection ? '8' : (line.id.startsWith('ds_') ? '8' : '10');
+    const coreWidth = isAirSection ? '3.5' : (line.id.startsWith('ds_') ? '4' : '6');
+    const glowFilter = isBlackApparatusOrDivider
+      ? 'drop-shadow(0 0 6px rgba(255,255,255,0.98)) drop-shadow(0 0 12px rgba(56,189,248,0.95)) drop-shadow(0 0 20px rgba(56,189,248,0.7))'
+      : `drop-shadow(0 0 10px ${line.color}) drop-shadow(0 0 20px ${line.color})`;
+
+    glowContent = (
+      <>
+        <path
+          d={line.d}
+          stroke={outerStrokeCol}
+          strokeWidth={outerWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+          style={{
+            opacity: isBlackApparatusOrDivider ? 0.95 : 0.85,
+            filter: isBlackApparatusOrDivider ? undefined : glowFilter,
+          }}
+        />
+        <path
+          d={line.d}
+          stroke={strokeCol}
+          strokeWidth={coreWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+          style={{
+            filter: isBlackApparatusOrDivider ? glowFilter : 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))',
+          }}
+        />
+        {!isBlackApparatusOrDivider && (
+          <path
+            d={line.d}
+            stroke="#ffffff"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            fill="none"
+            style={{
+              opacity: 0.95,
+              filter: 'drop-shadow(0 0 2px #ffffff)',
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <g
+      className="pointer-events-auto cursor-pointer"
+      onMouseEnter={() => onHover(line)}
+      onMouseLeave={() => onHover(null)}
+      onClick={(e) => {
+        e.stopPropagation();
+        onHover(line);
+        onSelect(line);
+      }}
+    >
+      <path
+        d={line.hitD || line.d}
+        stroke="transparent"
+        strokeWidth={line.isCrossing ? 42 : 34}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      {glowContent}
+    </g>
+  );
+});
+
+const DotTrackLineItem = memo(function DotTrackLineItem({
+  line,
+  isHighlighted,
+  onHover,
+  onSelect,
+}) {
+  return (
+    <g
+      className="pointer-events-auto cursor-pointer"
+      onMouseEnter={() => onHover(line)}
+      onMouseLeave={() => onHover(null)}
+      onClick={(e) => {
+        e.stopPropagation();
+        onHover(line);
+        onSelect(line);
+      }}
+    >
+      <circle
+        cx={line.cx}
+        cy={line.cy}
+        r="20"
+        fill="transparent"
+        stroke="transparent"
+      />
+      <circle
+        cx={line.cx}
+        cy={line.cy}
+        r={line.r || 5.5}
+        fill="#000000"
+        stroke="#ffffff"
+        strokeWidth="1.0"
+        style={{
+          pointerEvents: 'none',
+          filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.6))',
+        }}
+      />
+      {isHighlighted && (
+        <g style={{ pointerEvents: 'none' }}>
+          <circle
+            cx={line.cx}
+            cy={line.cy}
+            r="15"
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="3.5"
+            style={{
+              filter: 'drop-shadow(0 0 8px rgba(56, 189, 248, 0.95)) drop-shadow(0 0 16px rgba(56, 189, 248, 0.8))',
+            }}
+          />
+          <circle
+            cx={line.cx}
+            cy={line.cy}
+            r="8"
+            fill="#000000"
+            stroke="#ffffff"
+            strokeWidth="1.5"
+          />
+          <circle
+            cx={line.cx}
+            cy={line.cy}
+            r="2.8"
+            fill="#ffffff"
+          />
+        </g>
+      )}
+    </g>
+  );
+});
+
+const BeaconClusterItem = memo(function BeaconClusterItem({
+  line,
+  center,
+  iconLayout,
+  onHover,
+  onSelect,
+}) {
+  const dotX = center.x;
+  const dotY = center.y;
+  const placements = iconLayout?.placements || [];
+  const hitLeft = Math.min(dotX - 18, placements.length > 0 ? iconLayout.minX : dotX - 18);
+  const hitRight = Math.max(dotX + 18, placements.length > 0 ? iconLayout.maxX : dotX + 18);
+  const hitTop = Math.min(dotY - 18, placements.length > 0 ? iconLayout.minY : dotY - 18);
+  const hitBottom = Math.max(dotY + 18, placements.length > 0 ? iconLayout.maxY : dotY + 18);
+
+  return (
+    <g
+      className="pointer-events-auto cursor-pointer"
+      onMouseEnter={() => onHover(line)}
+      onMouseLeave={() => onHover(null)}
+      onClick={(e) => {
+        e.stopPropagation();
+        onHover(line);
+        onSelect(line);
+      }}
+    >
+      <circle
+        cx={dotX}
+        cy={dotY}
+        r="8"
+        fill="none"
+        stroke="#ef4444"
+        strokeWidth="3"
+        opacity="0.9"
+      >
+        <animate attributeName="r" values="8;24;36" dur="2s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0.9;0.35;0" dur="2s" repeatCount="indefinite" />
+        <animate attributeName="stroke-width" values="3;1.6;0.3" dur="2s" repeatCount="indefinite" />
+      </circle>
+
+      <circle cx={dotX} cy={dotY} r="13" fill="#ef4444" opacity="0.3">
+        <animate attributeName="opacity" values="0.2;0.55;0.2" dur="1.6s" repeatCount="indefinite" />
+        <animate attributeName="r" values="12;14.5;12" dur="1.6s" repeatCount="indefinite" />
+      </circle>
+
+      <circle
+        cx={dotX}
+        cy={dotY}
+        r="8"
+        fill="#dc2626"
+        stroke="#ffffff"
+        strokeWidth="2.4"
+        style={{
+          filter: 'drop-shadow(0 2px 5px rgba(0,0,0,0.5)) drop-shadow(0 0 8px #ef4444)',
+        }}
+      >
+        <animate attributeName="r" values="7.5;8.6;7.5" dur="1.6s" repeatCount="indefinite" />
+      </circle>
+
+      <circle cx={dotX - 2} cy={dotY - 2} r="2.4" fill="#ffffff" opacity="0.95" />
+
+      {placements.length > 0 && (
+        <g data-beacon-icons={line.id} data-beacon-direction={iconLayout?.direction || 'UP'}>
+          {placements.map(({ category, cx, cy }) => (
+            <CategoryBeaconIcon
+              key={`${line.id}-cat-${category.key}`}
+              category={category}
+              cx={cx}
+              cy={cy}
+            />
+          ))}
+        </g>
+      )}
+
+      <rect
+        x={hitLeft}
+        y={hitTop}
+        width={hitRight - hitLeft}
+        height={hitBottom - hitTop}
+        rx="14"
+        fill="transparent"
+      />
+    </g>
+  );
+});
+
+const TrackAndBeaconsSvgOverlay = memo(function TrackAndBeaconsSvgOverlay({
+  hoveredLineId,
+  activeLineId,
+  linesWithLogs,
+  beaconIconLayoutMap,
+  onHoverLine,
+  onSelectLine,
+}) {
+  return (
+    <svg
+      viewBox="0 0 3275 1835"
+      className="absolute inset-0 w-full h-full pointer-events-none"
+      style={{ width: '100%', height: '100%' }}
+    >
+      {/* LAYER 1: REGULAR TRACK & AUXILIARY LINES */}
+      {REGULAR_TRACK_LINES.map((line) => (
+        <RegularTrackLineItem
+          key={line.id}
+          line={line}
+          isHighlighted={hoveredLineId === line.id || activeLineId === line.id}
+          onHover={onHoverLine}
+          onSelect={onSelectLine}
+        />
+      ))}
+
+      {/* LAYER 2: INTERACTIVE WESEL JUNCTION DOTS (ALWAYS ON TOP) */}
+      {DOT_TRACK_LINES.map((line) => (
+        <DotTrackLineItem
+          key={line.id}
+          line={line}
+          isHighlighted={hoveredLineId === line.id || activeLineId === line.id}
+          onHover={onHoverLine}
+          onSelect={onSelectLine}
+        />
+      ))}
+
+      {/* ACTIVE WORK BEACONS (TEPAT 1 TITIK RADAR + IKON KATEGORI DI ATASNYA) */}
+      {linesWithLogs.map(({ line, center }) => (
+        <BeaconClusterItem
+          key={`work-beacon-group-${line.id}`}
+          line={line}
+          center={center}
+          iconLayout={beaconIconLayoutMap.get(line.id)}
+          onHover={onHoverLine}
+          onSelect={onSelectLine}
+        />
+      ))}
+    </svg>
+  );
+});
+
+const SchematicViewer = memo(function SchematicViewer({
   logs = [],
   selectedLocation,
   onSelectLocation,
@@ -5647,7 +5947,6 @@ export default function SchematicViewer({
   const [zoom, setZoom] = useState(1);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
 
   const [hoveredLine, setHoveredLine] = useState(null);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
@@ -5658,6 +5957,40 @@ export default function SchematicViewer({
   const pinchRef = useRef({ distance: 0, initialZoom: 1 });
   const touchStartPos = useRef({ x: 0, y: 0 });
   const hasMovedRef = useRef(false);
+
+  const containerRectRef = useRef({ left: 0, top: 0, width: 1000, height: 600 });
+  const zoomRef = useRef(1);
+  const positionRef = useRef({ x: 0, y: 0 });
+  const dragStartRef = useRef({ x: 0, y: 0 });
+  const isDraggingRef = useRef(false);
+  const hoveredLineRef = useRef(null);
+  const lastMouseClientRef = useRef(null);
+
+  const dragRafRef = useRef(null);
+  const pendingDragClientRef = useRef(null);
+  const hoverMoveRafRef = useRef(null);
+  const pendingHoverClientRef = useRef(null);
+  const wheelRafRef = useRef(null);
+  const pendingWheelRef = useRef({ factor: 1, cursorX: 0, cursorY: 0 });
+  const touchRafRef = useRef(null);
+  const pendingTouchRef = useRef(null);
+
+  zoomRef.current = zoom;
+  positionRef.current = position;
+  hoveredLineRef.current = hoveredLine;
+
+  const refreshContainerRect = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return containerRectRef.current;
+    const rect = el.getBoundingClientRect();
+    containerRectRef.current = {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    return containerRectRef.current;
+  }, []);
 
   const [viewportBase, setViewportBase] = useState({ width: 1420, height: 796 });
   const [isMobile, setIsMobile] = useState(
@@ -5674,6 +6007,8 @@ export default function SchematicViewer({
       const cw = el.clientWidth;
       const ch = el.clientHeight;
       if (!cw || !ch) return;
+
+      refreshContainerRect();
 
       const mobileMode = window.innerWidth < 768;
       setIsMobile(mobileMode);
@@ -5706,9 +6041,24 @@ export default function SchematicViewer({
     const ro = new ResizeObserver(calculateFit);
     ro.observe(el);
     window.addEventListener('resize', calculateFit);
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      refreshContainerRect();
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', calculateFit);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
+  }, [refreshContainerRect]);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current) cancelAnimationFrame(dragRafRef.current);
+      if (hoverMoveRafRef.current) cancelAnimationFrame(hoverMoveRafRef.current);
+      if (wheelRafRef.current) cancelAnimationFrame(wheelRafRef.current);
+      if (touchRafRef.current) cancelAnimationFrame(touchRafRef.current);
     };
   }, []);
 
@@ -5717,13 +6067,13 @@ export default function SchematicViewer({
   const MAX_ZOOM = 15.0;
 
   // Zoom handlers (100% - 1500% with adaptive proportional stepping)
-  const handleZoomIn = () =>
+  const handleZoomIn = useCallback(() =>
     setZoom((prev) => {
       const step = prev >= 4.0 ? 1.0 : (prev >= 2.0 ? 0.5 : 0.25);
       return Math.min(parseFloat((prev + step).toFixed(2)), MAX_ZOOM);
-    });
+    }), []);
 
-  const handleZoomOut = () =>
+  const handleZoomOut = useCallback(() =>
     setZoom((prev) => {
       const step = prev > 4.0 ? 1.0 : (prev > 2.0 ? 0.5 : 0.25);
       const next = Math.max(parseFloat((prev - step).toFixed(2)), MIN_ZOOM);
@@ -5731,51 +6081,89 @@ export default function SchematicViewer({
         setPosition({ x: 0, y: 0 });
       }
       return next;
-    });
+    }), []);
 
-  const handleResetZoom = () => {
+  const handleResetZoom = useCallback(() => {
     setZoom(1.0);
     setPosition({ x: 0, y: 0 });
-  };
+  }, []);
 
-  // Drag handlers
-  const handleMouseDown = (e) => {
+  // Drag handlers (rAF coalesced + cached rect = zero layout thrashing)
+  const handleMouseDown = useCallback((e) => {
     if (e.target.closest('button')) return;
+    refreshContainerRect();
+    isDraggingRef.current = true;
     setIsDragging(true);
-    setDragStart({ x: e.clientX - position.x, y: e.clientY - position.y });
-  };
+    dragStartRef.current = {
+      x: e.clientX - positionRef.current.x,
+      y: e.clientY - positionRef.current.y,
+    };
+  }, [refreshContainerRect]);
 
-  const handleMouseMove = (e) => {
-    if (containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      setMousePos({
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      });
+  const handleMouseMove = useCallback((e) => {
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    lastMouseClientRef.current = { x: clientX, y: clientY };
+
+    if (isDraggingRef.current) {
+      pendingDragClientRef.current = { x: clientX, y: clientY };
+      if (!dragRafRef.current) {
+        dragRafRef.current = requestAnimationFrame(() => {
+          dragRafRef.current = null;
+          const pt = pendingDragClientRef.current;
+          if (!pt || !isDraggingRef.current) return;
+          setPosition({
+            x: pt.x - dragStartRef.current.x,
+            y: pt.y - dragStartRef.current.y,
+          });
+        });
+      }
+      return;
     }
 
-    if (!isDragging) return;
-    setPosition({
-      x: e.clientX - dragStart.x,
-      y: e.clientY - dragStart.y,
-    });
-  };
+    // Only update React mousePos when a line/beacon popup is active (prevents idle cursor re-renders)
+    if (hoveredLineRef.current) {
+      pendingHoverClientRef.current = { x: clientX, y: clientY };
+      if (!hoverMoveRafRef.current) {
+        hoverMoveRafRef.current = requestAnimationFrame(() => {
+          hoverMoveRafRef.current = null;
+          const pt = pendingHoverClientRef.current;
+          if (!pt || !hoveredLineRef.current) return;
+          const rect = containerRectRef.current;
+          setMousePos({
+            x: pt.x - rect.left,
+            y: pt.y - rect.top,
+          });
+        });
+      }
+    }
+  }, []);
 
-  const handleMouseUp = () => setIsDragging(false);
+  const handleMouseUp = useCallback(() => {
+    isDraggingRef.current = false;
+    setIsDragging(false);
+    if (dragRafRef.current) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+  }, []);
 
-  // Mobile Touch Gestures (Single finger Pan & 2-finger Pinch Zoom up to 1500%)
-  const handleTouchStart = (e) => {
+  // Mobile Touch Gestures (Single finger Pan & 2-finger Pinch Zoom up to 1500%, rAF coalesced)
+  const handleTouchStart = useCallback((e) => {
     if (e.target.closest('button')) return;
+    refreshContainerRect();
 
     if (e.touches.length === 1) {
+      isDraggingRef.current = true;
       setIsDragging(true);
       hasMovedRef.current = false;
       touchStartPos.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-      setDragStart({
-        x: e.touches[0].clientX - position.x,
-        y: e.touches[0].clientY - position.y,
-      });
+      dragStartRef.current = {
+        x: e.touches[0].clientX - positionRef.current.x,
+        y: e.touches[0].clientY - positionRef.current.y,
+      };
     } else if (e.touches.length === 2) {
+      isDraggingRef.current = false;
       setIsDragging(false);
       const dist = Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
@@ -5783,97 +6171,135 @@ export default function SchematicViewer({
       );
       pinchRef.current = {
         distance: dist,
-        initialZoom: zoom,
-        initialPos: { ...position },
+        initialZoom: zoomRef.current,
+        initialPos: { ...positionRef.current },
         midX: (e.touches[0].clientX + e.touches[1].clientX) / 2,
         midY: (e.touches[0].clientY + e.touches[1].clientY) / 2,
       };
     }
-  };
+  }, [refreshContainerRect]);
 
-  const handleTouchMove = (e) => {
-    if (e.touches.length === 1 && isDragging) {
-      const deltaX = Math.abs(e.touches[0].clientX - touchStartPos.current.x);
-      const deltaY = Math.abs(e.touches[0].clientY - touchStartPos.current.y);
+  const handleTouchMove = useCallback((e) => {
+    if (e.touches.length === 1 && isDraggingRef.current) {
+      const cx = e.touches[0].clientX;
+      const cy = e.touches[0].clientY;
+      const deltaX = Math.abs(cx - touchStartPos.current.x);
+      const deltaY = Math.abs(cy - touchStartPos.current.y);
       if (deltaX > 6 || deltaY > 6) {
         hasMovedRef.current = true;
       }
-      setPosition({
-        x: e.touches[0].clientX - dragStart.x,
-        y: e.touches[0].clientY - dragStart.y,
-      });
+      pendingTouchRef.current = { mode: 'pan', cx, cy };
+      if (!touchRafRef.current) {
+        touchRafRef.current = requestAnimationFrame(() => {
+          touchRafRef.current = null;
+          const payload = pendingTouchRef.current;
+          if (!payload || payload.mode !== 'pan') return;
+          setPosition({
+            x: payload.cx - dragStartRef.current.x,
+            y: payload.cy - dragStartRef.current.y,
+          });
+        });
+      }
     } else if (e.touches.length === 2 && pinchRef.current.distance > 0) {
       const dist = Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
         e.touches[0].clientY - e.touches[1].clientY
       );
-      const factor = dist / pinchRef.current.distance;
-      const nextZoom = Math.min(Math.max(pinchRef.current.initialZoom * factor, MIN_ZOOM), MAX_ZOOM);
-      const roundedZoom = parseFloat(nextZoom.toFixed(2));
-      setZoom(roundedZoom);
+      const curMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const curMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      pendingTouchRef.current = { mode: 'pinch', dist, curMidX, curMidY };
+      if (!touchRafRef.current) {
+        touchRafRef.current = requestAnimationFrame(() => {
+          touchRafRef.current = null;
+          const payload = pendingTouchRef.current;
+          if (!payload || payload.mode !== 'pinch' || pinchRef.current.distance <= 0) return;
+          const factor = payload.dist / pinchRef.current.distance;
+          const nextZoom = Math.min(Math.max(pinchRef.current.initialZoom * factor, MIN_ZOOM), MAX_ZOOM);
+          const roundedZoom = parseFloat(nextZoom.toFixed(2));
+          setZoom(roundedZoom);
 
-      if (roundedZoom <= 1.0) {
-        setPosition({ x: 0, y: 0 });
-      } else if (containerRef.current) {
-        const rect = containerRef.current.getBoundingClientRect();
-        const curMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-        const curMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-        const focalX = curMidX - rect.left - rect.width / 2;
-        const focalY = curMidY - rect.top - rect.height / 2;
-        const scaleRatio = roundedZoom / pinchRef.current.initialZoom;
-
-        const origFocalX = pinchRef.current.midX - rect.left - rect.width / 2;
-        const origFocalY = pinchRef.current.midY - rect.top - rect.height / 2;
-
-        setPosition({
-          x: Math.round(focalX - (origFocalX - pinchRef.current.initialPos.x) * scaleRatio),
-          y: Math.round(focalY - (origFocalY - pinchRef.current.initialPos.y) * scaleRatio),
+          if (roundedZoom <= 1.0) {
+            setPosition({ x: 0, y: 0 });
+          } else {
+            const rect = containerRectRef.current;
+            const focalX = payload.curMidX - rect.left - rect.width / 2;
+            const focalY = payload.curMidY - rect.top - rect.height / 2;
+            const scaleRatio = roundedZoom / pinchRef.current.initialZoom;
+            const origFocalX = pinchRef.current.midX - rect.left - rect.width / 2;
+            const origFocalY = pinchRef.current.midY - rect.top - rect.height / 2;
+            setPosition({
+              x: Math.round(focalX - (origFocalX - pinchRef.current.initialPos.x) * scaleRatio),
+              y: Math.round(focalY - (origFocalY - pinchRef.current.initialPos.y) * scaleRatio),
+            });
+          }
         });
       }
     }
-  };
+  }, []);
 
-  const handleTouchEnd = (e) => {
+  const handleTouchEnd = useCallback((e) => {
+    if (touchRafRef.current) {
+      cancelAnimationFrame(touchRafRef.current);
+      touchRafRef.current = null;
+    }
     if (e.touches.length === 0) {
+      isDraggingRef.current = false;
       setIsDragging(false);
       pinchRef.current = { distance: 0, initialZoom: 1 };
     } else if (e.touches.length === 1) {
+      isDraggingRef.current = true;
       setIsDragging(true);
       touchStartPos.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-      setDragStart({
-        x: e.touches[0].clientX - position.x,
-        y: e.touches[0].clientY - position.y,
-      });
+      dragStartRef.current = {
+        x: e.touches[0].clientX - positionRef.current.x,
+        y: e.touches[0].clientY - positionRef.current.y,
+      };
     }
-  };
+  }, []);
 
-  // Wheel zoom (Min 100% - Max 1500%) with smooth proportional 1.15x scaling and cursor focal tracking
-  const handleWheel = (e) => {
+  // Wheel zoom (Min 100% - Max 1500%) with smooth rAF coalescing & cursor focal tracking
+  const handleWheel = useCallback((e) => {
     e.preventDefault();
     const el = containerRef.current;
     if (!el) return;
 
-    const rect = el.getBoundingClientRect();
+    const rect = refreshContainerRect();
     const cursorX = e.clientX - rect.left - rect.width / 2;
     const cursorY = e.clientY - rect.top - rect.height / 2;
+    const stepFactor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
 
-    setZoom((prevZoom) => {
-      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      const nextZoom = Math.min(Math.max(parseFloat((prevZoom * factor).toFixed(2)), MIN_ZOOM), MAX_ZOOM);
+    pendingWheelRef.current = {
+      factor: pendingWheelRef.current.factor * stepFactor,
+      cursorX,
+      cursorY,
+    };
 
-      if (nextZoom <= 1.0) {
-        setPosition({ x: 0, y: 0 });
-      } else if (nextZoom !== prevZoom) {
-        const scaleRatio = nextZoom / prevZoom;
-        setPosition((prevPos) => ({
-          x: Math.round(cursorX - (cursorX - prevPos.x) * scaleRatio),
-          y: Math.round(cursorY - (cursorY - prevPos.y) * scaleRatio),
-        }));
-      }
+    if (!wheelRafRef.current) {
+      wheelRafRef.current = requestAnimationFrame(() => {
+        wheelRafRef.current = null;
+        const { factor, cursorX: cx, cursorY: cy } = pendingWheelRef.current;
+        pendingWheelRef.current = { factor: 1, cursorX: 0, cursorY: 0 };
+        if (factor === 1) return;
 
-      return nextZoom;
-    });
-  };
+        setZoom((prevZoom) => {
+          const nextZoom = Math.min(
+            Math.max(parseFloat((prevZoom * factor).toFixed(2)), MIN_ZOOM),
+            MAX_ZOOM
+          );
+          if (nextZoom <= 1.0) {
+            setPosition({ x: 0, y: 0 });
+          } else if (nextZoom !== prevZoom) {
+            const scaleRatio = nextZoom / prevZoom;
+            setPosition((prevPos) => ({
+              x: Math.round(cx - (cx - prevPos.x) * scaleRatio),
+              y: Math.round(cy - (cy - prevPos.y) * scaleRatio),
+            }));
+          }
+          return nextZoom;
+        });
+      });
+    }
+  }, [refreshContainerRect]);
 
   const handleWheelRef = useRef(handleWheel);
   handleWheelRef.current = handleWheel;
@@ -5898,7 +6324,23 @@ export default function SchematicViewer({
     };
   }, []);
 
-  const toggleFullscreen = () => {
+  const handleHoverLine = useCallback((line) => {
+    hoveredLineRef.current = line;
+    setHoveredLine(line);
+    if (line && lastMouseClientRef.current) {
+      const rect = refreshContainerRect();
+      setMousePos({
+        x: lastMouseClientRef.current.x - rect.left,
+        y: lastMouseClientRef.current.y - rect.top,
+      });
+    }
+  }, [refreshContainerRect]);
+
+  const handleSelectLine = useCallback((line) => {
+    if (onSelectLocation) onSelectLocation(line);
+  }, [onSelectLocation]);
+
+  const toggleFullscreen = useCallback(() => {
     if (!viewerWrapperRef.current) return;
     if (!document.fullscreenElement) {
       viewerWrapperRef.current.requestFullscreen().catch(() => {});
@@ -5907,7 +6349,7 @@ export default function SchematicViewer({
       document.exitFullscreen().catch(() => {});
       setIsFullscreen(false);
     }
-  };
+  }, []);
 
   const imageSrc = '/peta-laa-model5-hd.png?v=model5';
 
@@ -6163,7 +6605,7 @@ export default function SchematicViewer({
         onMouseUp={handleMouseUp}
         onMouseLeave={() => {
           handleMouseUp();
-          setHoveredLine(null);
+          handleHoverLine(null);
         }}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
@@ -6424,341 +6866,22 @@ export default function SchematicViewer({
             />
 
             {/* ========================================================
-                AUTHENTIC SVG TRACK LINES (HORIZONTAL & DIAGONAL CROSSINGS)
-                - Only 1 line glows when clicked (matched by line.id)
-                - In default state: TRANSPARENT so original colors are 100% preserved
-                - On hover/active: GLOWS WITH EXACT AUTOCAD COLOR & 3D EMBOSSED EFFECT
+                AUTHENTIC SVG TRACK LINES (MEMOIZED LAYERS & BEACON RADARS)
                 ======================================================== */}
-            <svg
-              viewBox="0 0 3275 1835"
-              className="absolute inset-0 w-full h-full pointer-events-none"
-              style={{ width: '100%', height: '100%' }}
-            >
-              {/* ========================================================
-                  LAYER 1: REGULAR TRACK & AUXILIARY LINES
-                  - All lines (tracks, wesels, FRP, DS, AS, AJ)
-                  - Rendered first so dots always sit on top
-                  ======================================================== */}
-              {allTrackLines
-                .filter((line) => !line.isDot)
-                .map((line) => {
-                  const isHovered = hoveredLine?.id === line.id;
-                  const isActive = selectedLocation?.id === line.id;
-                  return (
-                    <g
-                      key={line.id}
-                      className="pointer-events-auto cursor-pointer"
-                      onMouseEnter={() => setHoveredLine(line)}
-                      onMouseLeave={() => setHoveredLine(null)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setHoveredLine(line);
-                        if (onSelectLocation) onSelectLocation(line);
-                      }}
-                    >
-                      {/* Generous hit-area for effortless cursor detection */}
-                      <path
-                        d={line.hitD || line.d}
-                        stroke="transparent"
-                        strokeWidth={line.isCrossing ? 42 : 34}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        fill="none"
-                      />
-
-                      {/* On Hover or Active (1 line only): Glowing Line in authentic color */}
-                      {(isHovered || isActive) && (() => {
-                        const isAirSection = line.code === 'AIR SECTION (AS)' || line.id.startsWith('overlap_as_');
-                        const isMechanicalApparatus = line.category === 'DISCONNECTING SWITCH (DS)' ||
-                                                      line.category === 'SECTION INSULATOR (FRP)' ||
-                                                      line.id.startsWith('ds_') ||
-                                                      line.id.startsWith('frp_');
-                        const isBlackApparatusOrDivider = isMechanicalApparatus || isAirSection || line.color === '#000000';
-                        
-                        const strokeCol = isBlackApparatusOrDivider ? '#000000' : line.color;
-                        const outerStrokeCol = isBlackApparatusOrDivider ? '#ffffff' : line.color;
-                        const outerWidth = isAirSection ? '8' : (line.id.startsWith('ds_') ? '8' : '10');
-                        const coreWidth = isAirSection ? '3.5' : (line.id.startsWith('ds_') ? '4' : '6');
-                        const glowFilter = isBlackApparatusOrDivider
-                          ? 'drop-shadow(0 0 6px rgba(255,255,255,0.98)) drop-shadow(0 0 12px rgba(56,189,248,0.95)) drop-shadow(0 0 20px rgba(56,189,248,0.7))'
-                          : `drop-shadow(0 0 10px ${line.color}) drop-shadow(0 0 20px ${line.color})`;
-
-                        return (
-                          <>
-                            {/* Outer Glow / Halo */}
-                            <path
-                              d={line.d}
-                              stroke={outerStrokeCol}
-                              strokeWidth={outerWidth}
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              fill="none"
-                              style={{
-                                opacity: isBlackApparatusOrDivider ? 0.95 : 0.85,
-                                filter: isBlackApparatusOrDivider ? undefined : glowFilter,
-                              }}
-                            />
-
-                            {/* Core Solid Line */}
-                            <path
-                              d={line.d}
-                              stroke={strokeCol}
-                              strokeWidth={coreWidth}
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              fill="none"
-                              style={{
-                                filter: isBlackApparatusOrDivider ? glowFilter : 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))',
-                              }}
-                            />
-
-                            {/* 3D Embossed White Laser Centerline */}
-                            {!isBlackApparatusOrDivider && (
-                              <path
-                                d={line.d}
-                                stroke="#ffffff"
-                                strokeWidth="2.2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                fill="none"
-                                style={{
-                                  opacity: 0.95,
-                                  filter: 'drop-shadow(0 0 2px #ffffff)',
-                                }}
-                              />
-                            )}
-                          </>
-                        );
-                      })()}
-                    </g>
-                  );
-                })}
-
-              {/* ========================================================
-                  LAYER 2: INTERACTIVE WESEL JUNCTION DOTS (ALWAYS ON TOP)
-                  - Rendered on top of all lines so no lines can steal hover
-                  - Generous 40px transparent hit-area circle for effortless cursor detection
-                  ======================================================== */}
-              {allTrackLines
-                .filter((line) => line.isDot)
-                .map((line) => {
-                  const isHovered = hoveredLine?.id === line.id;
-                  const isActive = selectedLocation?.id === line.id;
-                  return (
-                    <g
-                      key={line.id}
-                      className="pointer-events-auto cursor-pointer"
-                      onMouseEnter={() => setHoveredLine(line)}
-                      onMouseLeave={() => setHoveredLine(null)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setHoveredLine(line);
-                        if (onSelectLocation) onSelectLocation(line);
-                      }}
-                    >
-                      {/* 1. Generous 40px hit-area circle for effortless cursor detection */}
-                      <circle
-                        cx={line.cx}
-                        cy={line.cy}
-                        r="20"
-                        fill="transparent"
-                        stroke="transparent"
-                      />
-
-                      {/* 2. Default visible black junction circle */}
-                      <circle
-                        cx={line.cx}
-                        cy={line.cy}
-                        r={line.r || 5.5}
-                        fill="#000000"
-                        stroke="#ffffff"
-                        strokeWidth="1.0"
-                        style={{
-                          pointerEvents: 'none',
-                          filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.6))',
-                        }}
-                      />
-
-                      {/* 3. On Hover or Active: Cyan Aura / Glowing Halo */}
-                      {(isHovered || isActive) && (
-                        <g style={{ pointerEvents: 'none' }}>
-                          <circle
-                            cx={line.cx}
-                            cy={line.cy}
-                            r="15"
-                            fill="none"
-                            stroke="#38bdf8"
-                            strokeWidth="3.5"
-                            style={{
-                              filter: 'drop-shadow(0 0 8px rgba(56, 189, 248, 0.95)) drop-shadow(0 0 16px rgba(56, 189, 248, 0.8))',
-                            }}
-                          />
-                          <circle
-                            cx={line.cx}
-                            cy={line.cy}
-                            r="8"
-                            fill="#000000"
-                            stroke="#ffffff"
-                            strokeWidth="1.5"
-                          />
-                          <circle
-                            cx={line.cx}
-                            cy={line.cy}
-                            r="2.8"
-                            fill="#ffffff"
-                          />
-                        </g>
-                      )}
-                    </g>
-                  );
-                })}
-
-              {/* ========================================================
-                  ACTIVE WORK BEACONS (TEPAT 1 TITIK RADAR + IKON KATEGORI DI ATASNYA)
-                  - Tepat 1 titik radar merah per garis/simbol berdasarkan pengelompokan 1-to-1 targetId.
-                  - Menampilkan ikon kategori unik (tanpa duplikasi) berjejer rapi tepat di atas titik radar.
-                  - Hovering triggers detailed popup card, clicking opens drawer.
-                  ======================================================== */}
-              {linesWithLogs.map(({ line, center }) => {
-                const dotX = center.x;
-                const dotY = center.y;
-                const iconLayout = beaconIconLayoutMap.get(line.id) || {
-                  placements: [],
-                  minX: dotX,
-                  maxX: dotX,
-                  minY: dotY,
-                  maxY: dotY,
-                };
-                const { placements } = iconLayout;
-                const hitLeft = Math.min(dotX - 18, placements.length > 0 ? iconLayout.minX : dotX - 18);
-                const hitRight = Math.max(dotX + 18, placements.length > 0 ? iconLayout.maxX : dotX + 18);
-                const hitTop = Math.min(dotY - 18, placements.length > 0 ? iconLayout.minY : dotY - 18);
-                const hitBottom = Math.max(dotY + 18, placements.length > 0 ? iconLayout.maxY : dotY + 18);
-
-                return (
-                  <g
-                    key={`work-beacon-group-${line.id}`}
-                    className="pointer-events-auto cursor-pointer"
-                    onMouseEnter={() => setHoveredLine(line)}
-                    onMouseLeave={() => setHoveredLine(null)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setHoveredLine(line);
-                      if (onSelectLocation) onSelectLocation(line);
-                    }}
-                  >
-                    {/* 1. Radar Ping Ring (Pulse Kedip Cepat) */}
-                    <circle
-                      cx={dotX}
-                      cy={dotY}
-                      r="8"
-                      fill="none"
-                      stroke="#ef4444"
-                      strokeWidth="3"
-                      opacity="0.9"
-                    >
-                      <animate
-                        attributeName="r"
-                        values="8;24;36"
-                        dur="2s"
-                        repeatCount="indefinite"
-                      />
-                      <animate
-                        attributeName="opacity"
-                        values="0.9;0.35;0"
-                        dur="2s"
-                        repeatCount="indefinite"
-                      />
-                      <animate
-                        attributeName="stroke-width"
-                        values="3;1.6;0.3"
-                        dur="2s"
-                        repeatCount="indefinite"
-                      />
-                    </circle>
-
-                    {/* 2. Soft Glowing Red Halo Aura (Strictly around dot only) */}
-                    <circle
-                      cx={dotX}
-                      cy={dotY}
-                      r="13"
-                      fill="#ef4444"
-                      opacity="0.3"
-                    >
-                      <animate
-                        attributeName="opacity"
-                        values="0.2;0.55;0.2"
-                        dur="1.6s"
-                        repeatCount="indefinite"
-                      />
-                      <animate
-                        attributeName="r"
-                        values="12;14.5;12"
-                        dur="1.6s"
-                        repeatCount="indefinite"
-                      />
-                    </circle>
-
-                    {/* 3. Core Solid Red Beacon Dot with Crisp White Border */}
-                    <circle
-                      cx={dotX}
-                      cy={dotY}
-                      r="8"
-                      fill="#dc2626"
-                      stroke="#ffffff"
-                      strokeWidth="2.4"
-                      style={{
-                        filter: 'drop-shadow(0 2px 5px rgba(0,0,0,0.5)) drop-shadow(0 0 8px #ef4444)',
-                      }}
-                    >
-                      <animate
-                        attributeName="r"
-                        values="7.5;8.6;7.5"
-                        dur="1.6s"
-                        repeatCount="indefinite"
-                      />
-                    </circle>
-
-                    {/* 4. Center White Light Spark */}
-                    <circle
-                      cx={dotX - 2}
-                      cy={dotY - 2}
-                      r="2.4"
-                      fill="#ffffff"
-                      opacity="0.95"
-                    />
-
-                    {/* 5. Ikon Kategori KETERANGAN (outward directional grouped stacking anti-tabrakan) */}
-                    {placements.length > 0 && (
-                      <g data-beacon-icons={line.id} data-beacon-direction={iconLayout.direction || 'UP'}>
-                        {placements.map(({ category, cx, cy }) => (
-                          <CategoryBeaconIcon
-                            key={`${line.id}-cat-${category.key}`}
-                            category={category}
-                            cx={cx}
-                            cy={cy}
-                          />
-                        ))}
-                      </g>
-                    )}
-
-                    {/* Combined Generous Hit-Area for effortless cursor hovering & clicking */}
-                    <rect
-                      x={hitLeft}
-                      y={hitTop}
-                      width={hitRight - hitLeft}
-                      height={hitBottom - hitTop}
-                      rx="14"
-                      fill="transparent"
-                    />
-                  </g>
-                );
-              })}
-            </svg>
+            <TrackAndBeaconsSvgOverlay
+              hoveredLineId={hoveredLine?.id || null}
+              activeLineId={selectedLocation?.id || null}
+              linesWithLogs={linesWithLogs}
+              beaconIconLayoutMap={beaconIconLayoutMap}
+              onHoverLine={handleHoverLine}
+              onSelectLine={handleSelectLine}
+            />
 
           </div>
         </div>
     </div>
   </div>
   );
-}
+});
+
+export default SchematicViewer;
