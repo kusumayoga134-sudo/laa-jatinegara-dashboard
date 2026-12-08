@@ -273,11 +273,14 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
   return layoutMap;
 }
 
-function renderCategorySymbol(key) {
+function renderCategorySymbol(key, monochromeWhite = false) {
+  const c = (hex) => (monochromeWhite ? '#ffffff' : hex);
+  const innerBg = monochromeWhite ? '#2563EB' : '#ffffff';
+
   switch (key) {
     case 'GROUNDING':
       return (
-        <g stroke="#A8B018" strokeWidth="1.35" strokeLinecap="round" fill="none">
+        <g stroke={c('#A8B018')} strokeWidth="1.35" strokeLinecap="round" fill="none">
           <line x1="0" y1="-6.5" x2="0" y2="2.5" />
           <line x1="-5.5" y1="2.5" x2="5.5" y2="2.5" />
           <line x1="-3.7" y1="4.8" x2="3.7" y2="4.8" />
@@ -287,8 +290,8 @@ function renderCategorySymbol(key) {
 
     case 'GUY':
       return (
-        <g stroke="#39A82C" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" fill="none">
-          <circle cx="-5.2" cy="0" r="2.4" fill="#39A82C" fillOpacity="0.18" />
+        <g stroke={c('#39A82C')} strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" fill="none">
+          <circle cx="-5.2" cy="0" r="2.4" fill={monochromeWhite ? 'rgba(255,255,255,0.22)' : '#39A82C'} fillOpacity={monochromeWhite ? 1 : 0.18} />
           <line x1="-6.7" y1="-0.8" x2="-3.7" y2="-0.8" strokeWidth="0.8" />
           <line x1="-6.7" y1="0.8" x2="-3.7" y2="0.8" strokeWidth="0.8" />
           <line x1="-5.2" y1="-2.4" x2="7.2" y2="0" />
@@ -301,37 +304,37 @@ function renderCategorySymbol(key) {
       // Serasi dengan Model 4: batang vertikal ungu solid dengan 2 titik bulat di garis atas solid & bawah putus-putus
       return (
         <g strokeLinecap="round">
-          <line x1="-7.8" y1="-4.2" x2="7.8" y2="-4.2" stroke="#0f172a" strokeWidth="1.2" />
+          <line x1="-7.8" y1="-4.2" x2="7.8" y2="-4.2" stroke={c('#0f172a')} strokeWidth="1.2" />
           <line
             x1="-7.8"
             y1="4.2"
             x2="7.8"
             y2="4.2"
-            stroke="#0f172a"
+            stroke={c('#0f172a')}
             strokeWidth="1.2"
             strokeDasharray="2.5 1.8"
           />
-          <line x1="0" y1="-4.2" x2="0" y2="4.2" stroke="#C026D3" strokeWidth="1.4" />
-          <circle cx="0" cy="-4.2" r="1.6" fill="#C026D3" />
-          <circle cx="0" cy="4.2" r="1.6" fill="#C026D3" />
+          <line x1="0" y1="-4.2" x2="0" y2="4.2" stroke={c('#C026D3')} strokeWidth="1.4" />
+          <circle cx="0" cy="-4.2" r="1.6" fill={c('#C026D3')} />
+          <circle cx="0" cy="4.2" r="1.6" fill={c('#C026D3')} />
         </g>
       );
 
     case 'ISOLATOR':
       return (
         <g strokeLinecap="round" strokeLinejoin="round">
-          <line x1="-8" y1="0" x2="8" y2="0" stroke="#0f172a" strokeWidth="1.15" />
-          <polygon points="-4.2,0 0,-3.2 0,3.2" fill="#ffffff" stroke="#1D6FE2" strokeWidth="1.2" />
-          <polygon points="0,0 4.2,-3.2 4.2,3.2" fill="#ffffff" stroke="#1D6FE2" strokeWidth="1.2" />
+          <line x1="-8" y1="0" x2="8" y2="0" stroke={c('#0f172a')} strokeWidth="1.15" />
+          <polygon points="-4.2,0 0,-3.2 0,3.2" fill={innerBg} stroke={c('#1D6FE2')} strokeWidth="1.2" />
+          <polygon points="0,0 4.2,-3.2 4.2,3.2" fill={innerBg} stroke={c('#1D6FE2')} strokeWidth="1.2" />
         </g>
       );
 
     case 'PULLOFF_STEADY':
       return (
         <g strokeLinecap="round" strokeLinejoin="round" fill="none">
-          <line x1="-7.5" y1="4.8" x2="7.5" y2="4.8" stroke="#0f172a" strokeWidth="1.25" />
-          <line x1="0" y1="4.6" x2="0" y2="-5.8" stroke="#F59E0B" strokeWidth="1.4" />
-          <polyline points="-3.2,-2.4 0,-5.8 3.2,-2.4" stroke="#F59E0B" strokeWidth="1.4" />
+          <line x1="-7.5" y1="4.8" x2="7.5" y2="4.8" stroke={c('#0f172a')} strokeWidth="1.25" />
+          <line x1="0" y1="4.6" x2="0" y2="-5.8" stroke={c('#F59E0B')} strokeWidth="1.4" />
+          <polyline points="-3.2,-2.4 0,-5.8 3.2,-2.4" stroke={c('#F59E0B')} strokeWidth="1.4" />
         </g>
       );
 
@@ -342,7 +345,7 @@ function renderCategorySymbol(key) {
           y1="0"
           x2="7.5"
           y2="0"
-          stroke="#DC2626"
+          stroke={c('#DC2626')}
           strokeWidth="1.7"
           strokeLinecap="round"
         />
@@ -350,7 +353,7 @@ function renderCategorySymbol(key) {
 
     case 'MESSENGER_WIRE':
       return (
-        <g stroke="#F43F5E" strokeWidth="1.2" strokeLinecap="round">
+        <g stroke={c('#F43F5E')} strokeWidth="1.2" strokeLinecap="round">
           <line x1="-7.5" y1="-2.1" x2="7.5" y2="-2.1" />
           <line x1="-7.5" y1="2.1" x2="7.5" y2="2.1" />
         </g>
@@ -358,7 +361,7 @@ function renderCategorySymbol(key) {
 
     case 'FEEDER_WIRE':
       return (
-        <g stroke="#86B886" strokeWidth="1.25" strokeLinecap="round">
+        <g stroke={c('#86B886')} strokeWidth="1.25" strokeLinecap="round">
           <line x1="-7.8" y1="0" x2="7.8" y2="0" />
           <line x1="-3.3" y1="4.6" x2="0.4" y2="-4.6" />
           <line x1="-0.2" y1="4.6" x2="3.5" y2="-4.6" />
@@ -367,12 +370,12 @@ function renderCategorySymbol(key) {
 
     case 'OHGW':
       return (
-        <g stroke="#06D6E8" strokeWidth="1.35" strokeLinecap="round">
+        <g stroke={c('#06D6E8')} strokeWidth="1.35" strokeLinecap="round">
           <line x1="-8" y1="0" x2="8" y2="0" />
-          <circle cx="-5.6" cy="0" r="1.35" fill="#ffffff" strokeWidth="1.05" />
-          <circle cx="-1.9" cy="0" r="1.35" fill="#ffffff" strokeWidth="1.05" />
-          <circle cx="1.9" cy="0" r="1.35" fill="#ffffff" strokeWidth="1.05" />
-          <circle cx="5.6" cy="0" r="1.35" fill="#ffffff" strokeWidth="1.05" />
+          <circle cx="-5.6" cy="0" r="1.35" fill={innerBg} strokeWidth="1.05" />
+          <circle cx="-1.9" cy="0" r="1.35" fill={innerBg} strokeWidth="1.05" />
+          <circle cx="1.9" cy="0" r="1.35" fill={innerBg} strokeWidth="1.05" />
+          <circle cx="5.6" cy="0" r="1.35" fill={innerBg} strokeWidth="1.05" />
         </g>
       );
 
@@ -383,7 +386,7 @@ function renderCategorySymbol(key) {
           y1="-5.6"
           x2="0"
           y2="5.6"
-          stroke="#7427E7"
+          stroke={c('#7427E7')}
           strokeWidth="1.75"
           strokeLinecap="round"
         />
@@ -415,7 +418,12 @@ export const CategoryBeaconIcon = memo(function CategoryBeaconIcon({ category, c
 /**
  * Komponen badge ikon SVG inline proporsional (untuk kartu DAFTAR SINGKAT PEKERJAAN & Callout Preview PDF)
  */
-export const CategoryBadgeIcon = memo(function CategoryBadgeIcon({ category, size = 21, className = '' }) {
+export const CategoryBadgeIcon = memo(function CategoryBadgeIcon({
+  category,
+  size = 21,
+  className = '',
+  monochromeWhite = false,
+}) {
   if (!category) return null;
 
   return (
@@ -428,8 +436,15 @@ export const CategoryBadgeIcon = memo(function CategoryBadgeIcon({ category, siz
       aria-label={category.label}
     >
       <title>{category.label}</title>
-      <circle cx="0" cy="0" r="9.8" fill="#ffffff" stroke="#94a3b8" strokeWidth="1.25" />
-      {renderCategorySymbol(category.key)}
+      <circle
+        cx="0"
+        cy="0"
+        r="9.8"
+        fill={monochromeWhite ? 'rgba(255,255,255,0.16)' : '#ffffff'}
+        stroke={monochromeWhite ? 'rgba(255,255,255,0.85)' : '#94a3b8'}
+        strokeWidth="1.25"
+      />
+      {renderCategorySymbol(category.key, monochromeWhite)}
     </svg>
   );
 });
