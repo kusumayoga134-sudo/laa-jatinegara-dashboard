@@ -1,5 +1,6 @@
 import React, { memo } from 'react';
 import { BEACON_CATEGORIES, detectLogCategories } from '../utils/workLogHelpers';
+import { CAD_LABEL_NO_FLY_BOXES, CAD_RAIL_SEGMENTS } from '../data/cadLabelNoFlyZones';
 
 export { BEACON_CATEGORIES, detectLogCategories };
 
@@ -59,19 +60,67 @@ export function getBeaconStackDirection(line, center) {
   return 'UP';
 }
 
+const TRACK_BARRIER_SEGMENTS = CAD_RAIL_SEGMENTS.filter((seg) => {
+  const id = String(seg[4] || '');
+  if (id.startsWith('ds_') || id.startsWith('frp_') || id.startsWith('overlap_') || id.startsWith('wesel_')) {
+    return false;
+  }
+  const len = Math.hypot(seg[2] - seg[0], seg[3] - seg[1]);
+  return len >= 24;
+});
+
+function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+  const ccw = (p1x, p1y, p2x, p2y, p3x, p3y) =>
+    (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+  return (
+    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+  );
+}
+
+function pointToSegDist(px, py, x1, y1, x2, y2) {
+  const vx = x2 - x1;
+  const vy = y2 - y1;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * vx + (py - y1) * vy) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  return Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy));
+}
+
+function detectSandwichedTrack(dotX, dotY, selfId) {
+  let hasAbove = false;
+  let hasBelow = false;
+  for (let i = 0; i < TRACK_BARRIER_SEGMENTS.length; i += 1) {
+    const [x1, y1, x2, y2, id] = TRACK_BARRIER_SEGMENTS[i];
+    if (id === selfId) continue;
+    const minX = Math.min(x1, x2) - 8;
+    const maxX = Math.max(x1, x2) + 8;
+    if (dotX < minX || dotX > maxX) continue;
+    // Project X onto segment for local Y
+    const dx = x2 - x1;
+    const t = dx === 0 ? 0.5 : Math.max(0, Math.min(1, (dotX - x1) / dx));
+    const segY = y1 + (y2 - y1) * t;
+    const diffY = segY - dotY;
+    if (diffY < -12 && diffY > -95) hasAbove = true;
+    else if (diffY > 12 && diffY < 95) hasBelow = true;
+    if (hasAbove && hasBelow) return true;
+  }
+  return false;
+}
+
 /**
- * Tata letak klaster ikon kategori dua arah keluar (Outward Directional Grouped Stacking).
- * - Seluruh ikon pada 1 titik radar bergerak sebagai 1 klaster kompak yang utuh (tidak pernah terpecah).
- * - Hard clamp menjaga klaster tidak pernah menyeberang ke rel berlawanan atau celah antar-rel.
+ * Tata letak klaster ikon kategori anti-timpa label & terikat dekat pada titik radar induknya.
+ * - Setiap ikon dijaga dalam radius dekat radar pemiliknya dan DILARANG melompati rel tetangga.
+ * - Menghindari seluruh bounding box teks CAD (ST., KM, JALUR, PERON, FRP, DS, wesel) & ikon/radar lain.
  */
 export function computeBeaconIconLayout(linesWithLogs = []) {
   const layoutMap = new Map();
   if (!Array.isArray(linesWithLogs) || linesWithLogs.length === 0) return layoutMap;
 
   const ICON_R = 9.5;
-  const STEP_X = 21.5;
-  const STEP_Y = 21.5;
-  const FIRST_OFFSET = 22;
+  const STEP = 20.5;
 
   const allRadars = linesWithLogs.map(({ line, center }) => ({
     id: line.id,
@@ -81,46 +130,146 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
 
   const placedIconCenters = [];
 
-  // Process clusters outward-aware: UP & LEFT/RIGHT top-to-bottom, DOWN bottom-to-top or left-to-right
-  const ordered = [...linesWithLogs].sort((a, b) => a.center.y - b.center.y || a.center.x - b.center.x);
+  // Process constrained hubs (sandwiched tracks, FRP/wesel, high icon counts) first
+  const ordered = [...linesWithLogs]
+    .map((entry) => {
+      const idLower = String(entry.line?.id || '').toLowerCase();
+      const categories = detectBeaconCategories(entry.logs);
+      const isApparatus = idLower.startsWith('frp_') || idLower.startsWith('wesel_') || idLower.startsWith('ds_');
+      const isSandwiched = detectSandwichedTrack(entry.center.x, entry.center.y, entry.line?.id);
+      return {
+        ...entry,
+        categories,
+        isApparatus,
+        isSandwiched,
+        priority: (isSandwiched ? 0 : isApparatus ? 1 : 2) * 100 - categories.length,
+      };
+    })
+    .sort((a, b) => a.priority - b.priority || a.center.y - b.center.y || a.center.x - b.center.x);
 
-  const clusterCollides = (candidatePts, selfId, direction, dotX, dotY) => {
-    for (const pt of candidatePts) {
-      const { cx, cy } = pt;
-      // Canvas bounds guard
-      if (cx < 14 || cx > 3261 || cy < 14 || cy > 1821) return true;
-
-      // Hard directional clamp: cluster may NEVER cross to the opposite side of its own rail
-      if (direction === 'UP' && cy > dotY - 14) return true;
-      if (direction === 'DOWN' && cy < dotY + 14) return true;
-      if (direction === 'LEFT' && cx > dotX - 14) return true;
-      if (direction === 'RIGHT' && cx < dotX + 14) return true;
-
-      // Avoid any other radar dot
-      for (const r of allRadars) {
-        if (r.id === selfId) continue;
-        if (Math.hypot(cx - r.x, cy - r.y) < ICON_R + 10.5) return true;
-      }
-
-      // Avoid previously placed icons from other radars
-      for (const prev of placedIconCenters) {
-        if (Math.abs(cx - prev.x) < ICON_R * 2 + 1 && Math.abs(cy - prev.y) < ICON_R * 2 + 1) {
-          return true;
-        }
-      }
+  const buildRows = (cats, cols) => {
+    const rows = [];
+    for (let i = 0; i < cats.length; i += cols) {
+      rows.push(cats.slice(i, i + cols));
     }
-    return false;
+    return rows;
   };
 
-  ordered.forEach(({ line, logs: lineLogs, center }) => {
-    const categories = detectBeaconCategories(lineLogs);
-    const direction = getBeaconStackDirection(line, center);
+  const evaluateCandidate = (pts, selfId, primaryDir, dotX, dotY, allowOpposite, isSplit, isApparatus) => {
+    let sumX = 0;
+    let sumY = 0;
+    let maxDist = 0;
+    let labelOverlapArea = 0;
+    let railTouchPenalty = 0;
+
+    for (let i = 0; i < pts.length; i += 1) {
+      const { cx, cy } = pts[i];
+      if (cx < 14 || cx > 3261 || cy < 14 || cy > 1821) return null;
+
+      const distParent = Math.hypot(cx - dotX, cy - dotY);
+      if (distParent < ICON_R + 8.8) return null;
+      if (distParent > 74) return null;
+      if (distParent > maxDist) maxDist = distParent;
+
+      sumX += cx;
+      sumY += cy;
+
+      // Reject crossing another continuous track rail between radar dot and icon center
+      for (let sIdx = 0; sIdx < TRACK_BARRIER_SEGMENTS.length; sIdx += 1) {
+        const [sx1, sy1, sx2, sy2, segId] = TRACK_BARRIER_SEGMENTS[sIdx];
+        if (segId === selfId) continue;
+        if (
+          Math.max(cx, dotX) < Math.min(sx1, sx2) - 12 ||
+          Math.min(cx, dotX) > Math.max(sx1, sx2) + 12 ||
+          Math.max(cy, dotY) < Math.min(sy1, sy2) - 12 ||
+          Math.min(cy, dotY) > Math.max(sy1, sy2) + 12
+        ) {
+          continue;
+        }
+        if (segmentsIntersect(dotX, dotY, cx, cy, sx1, sy1, sx2, sy2)) {
+          return null;
+        }
+        const dRail = pointToSegDist(cx, cy, sx1, sy1, sx2, sy2);
+        if (dRail < 11.2) {
+          railTouchPenalty += 1200 + (11.2 - dRail) * 200;
+        }
+      }
+
+      // Avoid sitting directly on top of horizontal/vertical own rail unless apparatus/bend
+      if (!isApparatus) {
+        for (let sIdx = 0; sIdx < CAD_RAIL_SEGMENTS.length; sIdx += 1) {
+          const [sx1, sy1, sx2, sy2, segId] = CAD_RAIL_SEGMENTS[sIdx];
+          if (segId !== selfId) continue;
+          const dOwn = pointToSegDist(cx, cy, sx1, sy1, sx2, sy2);
+          if (dOwn < 11.0) {
+            railTouchPenalty += 450;
+          }
+        }
+      }
+
+      // Hard avoid other radar dots
+      for (let rIdx = 0; rIdx < allRadars.length; rIdx += 1) {
+        const r = allRadars[rIdx];
+        if (r.id === selfId) continue;
+        if (Math.hypot(cx - r.x, cy - r.y) < ICON_R + 10.5) return null;
+      }
+
+      // Hard avoid icons already placed for other radars
+      for (let pIdx = 0; pIdx < placedIconCenters.length; pIdx += 1) {
+        const prev = placedIconCenters[pIdx];
+        if (Math.hypot(cx - prev.x, cy - prev.y) < ICON_R * 2 + 1.2) return null;
+      }
+
+      // Check overlap with CAD printed labels & symbol boxes
+      const ix1 = cx - ICON_R - 1;
+      const ix2 = cx + ICON_R + 1;
+      const iy1 = cy - ICON_R - 1;
+      const iy2 = cy + ICON_R + 1;
+      for (let bIdx = 0; bIdx < CAD_LABEL_NO_FLY_BOXES.length; bIdx += 1) {
+        const [bx1, by1, bx2, by2] = CAD_LABEL_NO_FLY_BOXES[bIdx];
+        if (ix2 <= bx1 || ix1 >= bx2 || iy2 <= by1 || iy1 >= by2) continue;
+        const ox = Math.min(ix2, bx2) - Math.max(ix1, bx1);
+        const oy = Math.min(iy2, by2) - Math.max(iy1, by1);
+        labelOverlapArea += ox * oy;
+      }
+    }
+
+    const centroidX = sumX / pts.length;
+    const centroidY = sumY / pts.length;
+    const centroidDist = Math.hypot(centroidX - dotX, centroidY - dotY);
+    if (centroidDist > 54) return null;
+
+    // Directional alignment preference
+    let dirPenalty = 0;
+    if (primaryDir === 'UP' && centroidY > dotY - 6) {
+      dirPenalty = allowOpposite ? 16 : 90;
+    } else if (primaryDir === 'DOWN' && centroidY < dotY + 6) {
+      dirPenalty = allowOpposite ? 16 : 90;
+    } else if (primaryDir === 'LEFT' && centroidX > dotX - 6) {
+      dirPenalty = 60;
+    } else if (primaryDir === 'RIGHT' && centroidX < dotX + 6) {
+      dirPenalty = 60;
+    }
+
+    const score =
+      labelOverlapArea * 25 +
+      railTouchPenalty +
+      dirPenalty +
+      (isSplit ? 28 : 0) +
+      centroidDist * 1.45 +
+      maxDist * 0.55;
+
+    return { pts, score };
+  };
+
+  ordered.forEach(({ line, categories, center, isApparatus, isSandwiched }) => {
+    const primaryDir = getBeaconStackDirection(line, center);
 
     if (categories.length === 0) {
       layoutMap.set(line.id, {
         categories: [],
         placements: [],
-        direction,
+        direction: primaryDir,
         minX: center.x,
         maxX: center.x,
         minY: center.y,
@@ -132,131 +281,132 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     const dotX = center.x;
     const dotY = center.y;
     const n = categories.length;
+    const candidates = [];
 
-    // Build compact grouped grid offsets relative to (dotX, dotY)
-    const relativeOffsets = [];
+    const dxShifts = [0, -14, 14, -26, 26, -38, 38, -50, 50];
+    const upYs = [-20.5, -24, -28, -32.5, -37];
+    const downYs = [20.5, 24, 28, 32.5, 37];
+    const allowOpposite = isSandwiched || isApparatus;
 
-    if (direction === 'UP' || direction === 'DOWN') {
-      const dirY = direction === 'UP' ? -1 : 1;
+    const yList =
+      primaryDir === 'LEFT' || primaryDir === 'RIGHT'
+        ? [0, -14, 14, -24, 24]
+        : primaryDir === 'UP'
+        ? (allowOpposite ? [...upYs, ...downYs] : [...upYs, 22])
+        : (allowOpposite ? [...downYs, ...upYs] : [...downYs, -22]);
 
-      // Available horizontal clearance against same-corridor neighbors so single-row fits cleanly
-      let leftNeighborX = -Infinity;
-      let rightNeighborX = Infinity;
-      for (const r of allRadars) {
-        if (r.id === line.id) continue;
-        if (Math.abs(r.y - dotY) <= 26) {
-          if (r.x < dotX && r.x > leftNeighborX) leftNeighborX = r.x;
-          if (r.x > dotX && r.x < rightNeighborX) rightNeighborX = r.x;
+    // 1. Horizontal single-row and multi-row compact clusters
+    if (primaryDir === 'UP' || primaryDir === 'DOWN' || isApparatus) {
+      const maxCols = Math.min(n, 7);
+      const colOptions = n <= 4 ? [n, Math.max(1, Math.ceil(n / 2))] : [n, Math.ceil(n / 2), 4, 3];
+      const uniqCols = Array.from(new Set(colOptions.filter((c) => c >= 1 && c <= maxCols)));
+
+      for (const baseY of yList) {
+        const dirY = baseY < 0 ? -1 : 1;
+        for (const cols of uniqCols) {
+          const rows = buildRows(categories, cols);
+          for (const dxShift of dxShifts) {
+            const pts = [];
+            rows.forEach((rowCats, rIdx) => {
+              const yOff = baseY + dirY * rIdx * STEP;
+              const startX = -((rowCats.length - 1) * STEP) / 2 + dxShift;
+              rowCats.forEach((cat, cIdx) => {
+                pts.push({ category: cat, cx: dotX + startX + cIdx * STEP, cy: dotY + yOff });
+              });
+            });
+            candidates.push({ pts, isSplit: false });
+          }
         }
       }
+    }
 
-      const leftClear = Number.isFinite(leftNeighborX) ? (dotX - leftNeighborX) / 2 - 2 : Infinity;
-      const rightClear = Number.isFinite(rightNeighborX) ? (rightNeighborX - dotX) / 2 - 2 : Infinity;
-      const edgeClear = Math.min(dotX - 18, 3275 - 18 - dotX);
-      const maxHalfSpan = Math.max(ICON_R, Math.min(leftClear, rightClear, edgeClear));
+    // 2. Vertical & lateral clusters (LEFT / RIGHT of dot — ideal for NASPAN 8B, FRP, wesel, sandwiched tracks)
+    if (primaryDir === 'LEFT' || primaryDir === 'RIGHT' || isSandwiched || isApparatus || n <= 3) {
+      const xBases =
+        primaryDir === 'LEFT'
+          ? [-21, -25, -31, 21]
+          : primaryDir === 'RIGHT'
+          ? [21, 25, 31, -21]
+          : [-22, 22, -28, 28];
+      const rowCaps = n <= 3 ? [n, 2] : [3, 2, 4];
+      const uniqRowCaps = Array.from(new Set(rowCaps));
+      const yFlanks = [0, -12, 12, -21, 21];
 
-      const maxColsBySpace = Math.max(
-        1,
-        Math.min(10, Math.floor((Math.max(ICON_R * 2, maxHalfSpan * 2) - ICON_R * 2) / STEP_X) + 1)
+      for (const baseX of xBases) {
+        const dirX = baseX < 0 ? -1 : 1;
+        for (const maxR of uniqRowCaps) {
+          const cols = buildRows(categories, maxR);
+          for (const dyShift of yFlanks) {
+            const pts = [];
+            cols.forEach((colCats, cIdx) => {
+              const xOff = baseX + dirX * cIdx * STEP;
+              const startY = -((colCats.length - 1) * STEP) / 2 + dyShift;
+              colCats.forEach((cat, rIdx) => {
+                pts.push({ category: cat, cx: dotX + xOff, cy: dotY + startY + rIdx * STEP });
+              });
+            });
+            candidates.push({ pts, isSplit: false });
+          }
+        }
+      }
+    }
+
+    // 3. Sandwiched rail-hugging two-sided split (top + bottom tight along own rail) for n >= 4
+    if ((isSandwiched || isApparatus) && n >= 4) {
+      const topCounts = [Math.floor(n / 2), Math.ceil(n / 2), 2, Math.max(1, n - 4)];
+      const uniqTops = Array.from(new Set(topCounts.filter((t) => t >= 1 && t < n)));
+      for (const topN of uniqTops) {
+        const topSlice = categories.slice(0, topN);
+        const botSlice = categories.slice(topN);
+        for (const dxT of [0, -14, 14, -26, 26]) {
+          for (const dxB of [0, 14, -14, 26, -26]) {
+            const pts = [];
+            const startTopX = -((topSlice.length - 1) * STEP) / 2 + dxT;
+            topSlice.forEach((cat, idx) => {
+              pts.push({ category: cat, cx: dotX + startTopX + idx * STEP, cy: dotY - 20.5 });
+            });
+            const startBotX = -((botSlice.length - 1) * STEP) / 2 + dxB;
+            botSlice.forEach((cat, idx) => {
+              pts.push({ category: cat, cx: dotX + startBotX + idx * STEP, cy: dotY + 20.5 });
+            });
+            candidates.push({ pts, isSplit: true });
+          }
+        }
+      }
+    }
+
+    let best = null;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cand = candidates[i];
+      const evaluated = evaluateCandidate(
+        cand.pts,
+        line.id,
+        primaryDir,
+        dotX,
+        dotY,
+        allowOpposite,
+        cand.isSplit,
+        isApparatus
       );
-
-      let rows = [];
-      if (n <= maxColsBySpace) {
-        rows = [categories];
-      } else {
-        const rowCount = Math.ceil(n / maxColsBySpace);
-        const base = Math.floor(n / rowCount);
-        const rem = n % rowCount;
-        let cursor = 0;
-        for (let r = 0; r < rowCount; r++) {
-          const countInRow = base + (r < rem ? 1 : 0);
-          rows.push(categories.slice(cursor, cursor + countInRow));
-          cursor += countInRow;
-        }
-      }
-
-      rows.forEach((rowCats, rIdx) => {
-        const offsetY = dirY * (FIRST_OFFSET + rIdx * STEP_Y);
-        const rowOffsetStartX = -((rowCats.length - 1) * STEP_X) / 2;
-        rowCats.forEach((cat, cIdx) => {
-          relativeOffsets.push({
-            category: cat,
-            dx: rowOffsetStartX + cIdx * STEP_X,
-            dy: offsetY,
-          });
-        });
-      });
-    } else {
-      // 'LEFT' or 'RIGHT': arrange vertically centered on dotY, expanding outward along X if > 3 icons
-      const dirX = direction === 'LEFT' ? -1 : 1;
-      const maxRowsPerCol = 3;
-      const colCount = Math.ceil(n / maxRowsPerCol);
-      const base = Math.floor(n / colCount);
-      const rem = n % colCount;
-      let cursor = 0;
-      for (let colIdx = 0; colIdx < colCount; colIdx++) {
-        const countInCol = base + (colIdx < rem ? 1 : 0);
-        const colSlice = categories.slice(cursor, cursor + countInCol);
-        cursor += countInCol;
-        const offsetX = dirX * (FIRST_OFFSET + colIdx * STEP_X);
-        const startOffsetY = -((colSlice.length - 1) * STEP_Y) / 2;
-        colSlice.forEach((cat, rIdx) => {
-          relativeOffsets.push({
-            category: cat,
-            dx: offsetX,
-            dy: startOffsetY + rIdx * STEP_Y,
-          });
-        });
+      if (!evaluated) continue;
+      if (!best || evaluated.score < best.score) {
+        best = evaluated;
+        if (best.score < 22) break; // Optimal clean placement hugging own radar found
       }
     }
 
-    // Rigid cluster placement: shift the WHOLE cluster strictly outward if needed (never break cluster apart)
-    let chosenPts = null;
-    if (direction === 'UP' || direction === 'DOWN') {
-      const dirY = direction === 'UP' ? -1 : 1;
-      for (let step = 0; step < 10; step++) {
-        const shiftY = dirY * step * STEP_Y;
-        const nudgesX = step === 0 ? [0] : [0, -10, 10, -20, 20];
-        for (const shiftX of nudgesX) {
-          const cand = relativeOffsets.map((o) => ({
-            category: o.category,
-            cx: dotX + o.dx + shiftX,
-            cy: dotY + o.dy + shiftY,
-          }));
-          if (!clusterCollides(cand, line.id, direction, dotX, dotY)) {
-            chosenPts = cand;
-            break;
-          }
-        }
-        if (chosenPts) break;
-      }
-    } else {
-      const dirX = direction === 'LEFT' ? -1 : 1;
-      for (let step = 0; step < 8; step++) {
-        const shiftX = dirX * step * STEP_X;
-        const nudgesY = step === 0 ? [0] : [0, -10, 10, -20, 20];
-        for (const shiftY of nudgesY) {
-          const cand = relativeOffsets.map((o) => ({
-            category: o.category,
-            cx: dotX + o.dx + shiftX,
-            cy: dotY + o.dy + shiftY,
-          }));
-          if (!clusterCollides(cand, line.id, direction, dotX, dotY)) {
-            chosenPts = cand;
-            break;
-          }
-        }
-        if (chosenPts) break;
-      }
-    }
-
+    // Fallback safe close placement if all candidates hit hard constraint
     const placements =
-      chosenPts ||
-      relativeOffsets.map((o) => ({
-        category: o.category,
-        cx: dotX + o.dx,
-        cy: dotY + o.dy,
-      }));
+      best?.pts ||
+      categories.map((cat, idx) => {
+        const dirY = primaryDir === 'UP' ? -1 : 1;
+        const startX = -((categories.length - 1) * STEP) / 2;
+        return {
+          category: cat,
+          cx: dotX + startX + idx * STEP,
+          cy: dotY + dirY * 21,
+        };
+      });
 
     placements.forEach((p) => {
       placedIconCenters.push({ x: p.cx, y: p.cy });
@@ -267,7 +417,7 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     const minY = Math.min(...placements.map((p) => p.cy - ICON_R - 2));
     const maxY = Math.max(...placements.map((p) => p.cy + ICON_R + 2));
 
-    layoutMap.set(line.id, { categories, placements, direction, minX, maxX, minY, maxY });
+    layoutMap.set(line.id, { categories, placements, direction: primaryDir, minX, maxX, minY, maxY });
   });
 
   return layoutMap;
