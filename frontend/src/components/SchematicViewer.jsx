@@ -5943,6 +5943,11 @@ const SchematicViewer = memo(function SchematicViewer({
   totalLogsCount = 0,
   onOpenAllLogs,
   onOpenExportPdf,
+  selectedWorkType = null,
+  onClearWorkType = null,
+  focusedLocationRequest = null,
+  onOpenMobileWorkTypes = null,
+  onActivePopupLocationChange = null,
 }) {
   const [zoom, setZoom] = useState(1);
   const [position, setPosition] = useState({ x: 0, y: 0 });
@@ -5957,6 +5962,8 @@ const SchematicViewer = memo(function SchematicViewer({
   const pinchRef = useRef({ distance: 0, initialZoom: 1 });
   const touchStartPos = useRef({ x: 0, y: 0 });
   const hasMovedRef = useRef(false);
+  const mouseDownPosRef = useRef({ x: 0, y: 0 });
+  const hasMouseMovedRef = useRef(false);
 
   const containerRectRef = useRef({ left: 0, top: 0, width: 1000, height: 600 });
   const zoomRef = useRef(1);
@@ -6090,9 +6097,11 @@ const SchematicViewer = memo(function SchematicViewer({
 
   // Drag handlers (rAF coalesced + cached rect = zero layout thrashing)
   const handleMouseDown = useCallback((e) => {
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button') || e.target.closest('[data-hover-popup]')) return;
     refreshContainerRect();
     isDraggingRef.current = true;
+    hasMouseMovedRef.current = false;
+    mouseDownPosRef.current = { x: e.clientX, y: e.clientY };
     setIsDragging(true);
     dragStartRef.current = {
       x: e.clientX - positionRef.current.x,
@@ -6106,6 +6115,12 @@ const SchematicViewer = memo(function SchematicViewer({
     lastMouseClientRef.current = { x: clientX, y: clientY };
 
     if (isDraggingRef.current) {
+      if (
+        Math.abs(clientX - mouseDownPosRef.current.x) > 5 ||
+        Math.abs(clientY - mouseDownPosRef.current.y) > 5
+      ) {
+        hasMouseMovedRef.current = true;
+      }
       pendingDragClientRef.current = { x: clientX, y: clientY };
       if (!dragRafRef.current) {
         dragRafRef.current = requestAnimationFrame(() => {
@@ -6327,6 +6342,9 @@ const SchematicViewer = memo(function SchematicViewer({
   const handleHoverLine = useCallback((line) => {
     hoveredLineRef.current = line;
     setHoveredLine(line);
+    if (onActivePopupLocationChange) {
+      onActivePopupLocationChange(line?.id || null);
+    }
     if (line && lastMouseClientRef.current) {
       const rect = refreshContainerRect();
       setMousePos({
@@ -6334,11 +6352,44 @@ const SchematicViewer = memo(function SchematicViewer({
         y: lastMouseClientRef.current.y - rect.top,
       });
     }
-  }, [refreshContainerRect]);
+  }, [refreshContainerRect, onActivePopupLocationChange]);
 
   const handleSelectLine = useCallback((line) => {
     if (onSelectLocation) onSelectLocation(line);
   }, [onSelectLocation]);
+
+  const handleCanvasBackgroundClick = useCallback((e) => {
+    if (hasMouseMovedRef.current || hasMovedRef.current) return;
+    if (e.target.closest('button') || e.target.closest('[data-hover-popup]')) return;
+    handleHoverLine(null);
+    if (selectedWorkType && onClearWorkType) {
+      onClearWorkType();
+    }
+  }, [handleHoverLine, selectedWorkType, onClearWorkType]);
+
+  // Open DAFTAR SINGKAT PEKERJAAN popup & highlight radar when user clicks a location row in left sidebar
+  useEffect(() => {
+    if (!focusedLocationRequest?.line) return;
+    const reqLine = focusedLocationRequest.line;
+    const canonicalLine =
+      (reqLine.id && ALL_TRACK_LINES.find((l) => l.id === reqLine.id)) || reqLine;
+    const center = getLineCenter(canonicalLine) || { x: 1637.5, y: 917.5 };
+    const rect = refreshContainerRect();
+    const effectiveScale = isMobile
+      ? mobileFitScale * zoomRef.current
+      : (viewportBase.width / 3275) * zoomRef.current;
+    const relX = (center.x - 3275 / 2) * effectiveScale;
+    const relY = (center.y - 1835 / 2) * effectiveScale;
+    const targetX = (rect.width || 1000) / 2 + positionRef.current.x + relX;
+    const targetY = (rect.height || 600) / 2 + positionRef.current.y + relY;
+
+    hoveredLineRef.current = canonicalLine;
+    setHoveredLine(canonicalLine);
+    setMousePos({ x: targetX, y: targetY });
+    if (onActivePopupLocationChange) {
+      onActivePopupLocationChange(canonicalLine?.id || null);
+    }
+  }, [focusedLocationRequest, isMobile, mobileFitScale, viewportBase, refreshContainerRect, onActivePopupLocationChange]);
 
   const toggleFullscreen = useCallback(() => {
     if (!viewerWrapperRef.current) return;
@@ -6364,8 +6415,26 @@ const SchematicViewer = memo(function SchematicViewer({
   // Line-to-log matching using shared helper
   const getLineLogs = (lineOrCode) => matchLineLogs(lineOrCode, logs);
 
-  // Pre-calculate lines that have active maintenance work logs
-  const linesWithLogs = React.useMemo(() => computeLinesWithLogs(logs), [logs]);
+  // Total 62 marked locations across all logs (immutable count even during work type filtering)
+  const allActiveLinesWithLogs = React.useMemo(() => computeLinesWithLogs(logs), [logs]);
+
+  // Filtered logs strictly for monitoring radar view when selectedWorkType is active
+  const visibleSourceLogs = React.useMemo(() => {
+    if (!selectedWorkType) return logs;
+    return logs.filter(
+      (log) =>
+        String(log?.actionType || '')
+          .trim()
+          .replace(/_/g, ' ')
+          .toUpperCase() === selectedWorkType
+    );
+  }, [logs, selectedWorkType]);
+
+  // Active radar beacons currently displayed on monitoring map
+  const linesWithLogs = React.useMemo(
+    () => (selectedWorkType ? computeLinesWithLogs(visibleSourceLogs) : allActiveLinesWithLogs),
+    [selectedWorkType, visibleSourceLogs, allActiveLinesWithLogs]
+  );
 
   // Pre-calculate collision-free icon placements above each active radar dot
   const beaconIconLayoutMap = React.useMemo(
@@ -6373,7 +6442,23 @@ const SchematicViewer = memo(function SchematicViewer({
     [linesWithLogs]
   );
 
-  const hoveredLogs = hoveredLine ? getLineLogs(hoveredLine) : [];
+  const hoveredLogs = React.useMemo(() => {
+    if (!hoveredLine) return [];
+    const matched = matchLineLogs(hoveredLine, logs);
+    const prioritizedType = selectedWorkType || focusedLocationRequest?.workType || null;
+    if (!prioritizedType || matched.length <= 1) return matched;
+    return [...matched].sort((a, b) => {
+      const aMatch =
+        String(a?.actionType || '').trim().replace(/_/g, ' ').toUpperCase() === prioritizedType
+          ? 0
+          : 1;
+      const bMatch =
+        String(b?.actionType || '').trim().replace(/_/g, ' ').toUpperCase() === prioritizedType
+          ? 0
+          : 1;
+      return aMatch - bMatch;
+    });
+  }, [hoveredLine, logs, selectedWorkType, focusedLocationRequest]);
 
   const formatAction = (str) => {
     if (!str) return 'Pekerjaan Pemeliharaan';
@@ -6410,21 +6495,59 @@ const SchematicViewer = memo(function SchematicViewer({
           1. MOBILE TOOLBAR (< md) - COMPACT 2-COLUMN FULL-WIDTH GRID
           ======================================================== */}
       <div className="md:hidden bg-white/95 border-b border-slate-200 px-2 py-1.5 flex flex-col gap-1.5 z-20 backdrop-blur-md shrink-0">
-        {/* Row 1: Badge Lokasi Berpenanda Rata Kiri */}
-        {linesWithLogs.length > 0 && (
-          <div className="flex items-center justify-start w-full">
-            <div
-              className="flex items-center space-x-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-[9.5px] font-bold shadow-2xs shrink-0"
-              title="Garis lintasan dengan tanda merah kedip menandakan ada riwayat pekerjaan"
-            >
-              <span className="relative flex h-1.5 w-1.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-rose-600"></span>
-              </span>
-              <span>{linesWithLogs.length} Lokasi Berpenanda</span>
-            </div>
+        {/* Row 1: Badge Lokasi Berpenanda / Filter Aktif + Tombol Buka Daftar Jenis Pekerjaan (< lg) */}
+        <div className="flex items-center justify-between gap-1.5 w-full">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
+            {selectedWorkType ? (
+              <>
+                <div
+                  data-active-worktype-badge="true"
+                  className="flex items-center space-x-1 px-2 py-0.5 rounded-md bg-blue-600 text-white text-[9.5px] font-bold shadow-2xs min-w-0 max-w-full"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />
+                  <span className="truncate">
+                    {linesWithLogs.length} Lokasi Aktif — {selectedWorkType}
+                  </span>
+                </div>
+                {onClearWorkType && (
+                  <button
+                    type="button"
+                    data-clear-worktype-filter="true"
+                    onClick={onClearWorkType}
+                    className="px-2 py-0.5 rounded-md bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 text-[9.5px] font-extrabold cursor-pointer shrink-0"
+                  >
+                    ✕ Tampilkan Semua ({allActiveLinesWithLogs.length})
+                  </button>
+                )}
+              </>
+            ) : (
+              allActiveLinesWithLogs.length > 0 && (
+                <div
+                  className="flex items-center space-x-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-[9.5px] font-bold shadow-2xs shrink-0"
+                  title="Garis lintasan dengan tanda merah kedip menandakan ada riwayat pekerjaan"
+                >
+                  <span className="relative flex h-1.5 w-1.5">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-rose-600"></span>
+                  </span>
+                  <span>{allActiveLinesWithLogs.length} Lokasi Berpenanda</span>
+                </div>
+              )
+            )}
           </div>
-        )}
+
+          {onOpenMobileWorkTypes && (
+            <button
+              type="button"
+              data-mobile-open-worktypes="true"
+              onClick={onOpenMobileWorkTypes}
+              className="lg:hidden px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-700 text-[9.5px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <ClipboardList className="w-3 h-3" />
+              <span>Jenis Pekerjaan</span>
+            </button>
+          )}
+        </div>
 
         {/* Row 2: Grid 2 Kolom Penuh Seimbang (Total Kerja & Export PDF) */}
         <div className="grid grid-cols-2 gap-2 w-full">
@@ -6479,19 +6602,58 @@ const SchematicViewer = memo(function SchematicViewer({
           ======================================================== */}
       <div className="hidden md:flex md:items-center md:justify-between bg-white/95 border-b border-slate-200 px-5 py-2.5 z-20 backdrop-blur-md">
         
-        {/* Left Active Work Status (Rata Kiri bersih: hanya badge Lokasi Berpenanda) */}
-        <div className="flex items-center shrink-0">
-          {linesWithLogs.length > 0 && (
-            <div
-              className="flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold shadow-2xs animate-in fade-in"
-              title="Garis lintasan dengan tanda merah kedip menandakan ada riwayat pekerjaan yang tercatat"
-            >
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-600"></span>
-              </span>
-              <span>{linesWithLogs.length} Lokasi Berpenanda</span>
+        {/* Left Active Work Status (Rata Kiri bersih: Lokasi Berpenanda atau Filter Jenis Pekerjaan Aktif) */}
+        <div className="flex items-center gap-2 min-w-0 pr-3">
+          {selectedWorkType ? (
+            <div className="flex items-center gap-2 min-w-0">
+              <div
+                data-active-worktype-badge="true"
+                className="flex items-center space-x-1.5 px-3 py-1 rounded-xl bg-[#2563EB] text-white text-xs font-extrabold shadow-xs min-w-0"
+                title={`Menampilkan hanya lokasi dengan pekerjaan: ${selectedWorkType}`}
+              >
+                <span className="w-2 h-2 rounded-full bg-white shrink-0 animate-pulse" />
+                <span className="truncate">
+                  {linesWithLogs.length} Lokasi Aktif — {selectedWorkType}
+                </span>
+              </div>
+
+              {onClearWorkType && (
+                <button
+                  type="button"
+                  data-clear-worktype-filter="true"
+                  onClick={onClearWorkType}
+                  className="px-2.5 py-1 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 hover:text-slate-900 text-xs font-bold shadow-2xs transition cursor-pointer shrink-0 flex items-center gap-1"
+                  title="Matikan filter jenis pekerjaan dan tampilkan seluruh 62 titik radar"
+                >
+                  <span>✕ Tampilkan Semua ({allActiveLinesWithLogs.length})</span>
+                </button>
+              )}
             </div>
+          ) : (
+            allActiveLinesWithLogs.length > 0 && (
+              <div
+                className="flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold shadow-2xs animate-in fade-in shrink-0"
+                title="Garis lintasan dengan tanda merah kedip menandakan ada riwayat pekerjaan yang tercatat"
+              >
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-600"></span>
+                </span>
+                <span>{allActiveLinesWithLogs.length} Lokasi Berpenanda</span>
+              </div>
+            )
+          )}
+
+          {onOpenMobileWorkTypes && (
+            <button
+              type="button"
+              data-tablet-open-worktypes="true"
+              onClick={onOpenMobileWorkTypes}
+              className="lg:hidden px-2.5 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>Jenis Pekerjaan</span>
+            </button>
           )}
         </div>
 
@@ -6603,6 +6765,7 @@ const SchematicViewer = memo(function SchematicViewer({
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
+        onClick={handleCanvasBackgroundClick}
         onMouseLeave={() => {
           handleMouseUp();
           handleHoverLine(null);
@@ -6671,6 +6834,9 @@ const SchematicViewer = memo(function SchematicViewer({
             ======================================================== */}
         {hoveredLine && (
           <div
+            data-hover-popup="true"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
             style={{
               left: typeof window !== 'undefined' && window.innerWidth >= 640
                 ? `${Math.min(Math.max(mousePos.x + 15, 20), (containerRef.current?.clientWidth || 1000) - 360)}px`
@@ -6708,7 +6874,7 @@ const SchematicViewer = memo(function SchematicViewer({
                   {hoveredLogs.length} Pekerjaan
                 </span>
                 <button
-                  onClick={() => setHoveredLine(null)}
+                  onClick={() => handleHoverLine(null)}
                   className="text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-100 transition cursor-pointer"
                   title="Tutup Info"
                 >

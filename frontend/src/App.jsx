@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Header from './components/Header';
 import SchematicViewer, { computeLinesWithLogs } from './components/SchematicViewer';
+import WorkTypeSidebar from './components/WorkTypeSidebar';
 import WorkHistoryPanel from './components/WorkHistoryPanel';
 import LoginModal from './components/LoginModal';
 import PdfExportModal from './components/PdfExportModal';
@@ -61,6 +62,13 @@ export default function App() {
 
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isExportPdfOpen, setIsExportPdfOpen] = useState(false);
+
+  // Isolated Monitoring-Only Work Type Filter & Left Sidebar State
+  const [selectedWorkType, setSelectedWorkType] = useState(null);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileWorkTypeOpen, setIsMobileWorkTypeOpen] = useState(false);
+  const [focusedLocationRequest, setFocusedLocationRequest] = useState(null);
+  const [activePopupLocationId, setActivePopupLocationId] = useState(null);
 
   const showToast = useCallback((message, type = 'success') => {
     if (toastTimerRef.current) {
@@ -205,6 +213,35 @@ export default function App() {
   const handleCloseLocation = useCallback(() => setSelectedLocation(null), []);
   const handleSelectLocation = useCallback((loc) => setSelectedLocation(loc), []);
 
+  const handleSelectWorkType = useCallback((workType) => {
+    setSelectedWorkType(workType || null);
+  }, []);
+
+  const handleClearWorkType = useCallback(() => {
+    setSelectedWorkType(null);
+  }, []);
+
+  const handleToggleSidebarCollapse = useCallback(() => {
+    setIsSidebarCollapsed((prev) => !prev);
+  }, []);
+
+  const handleOpenMobileWorkTypes = useCallback(() => {
+    setIsMobileWorkTypeOpen(true);
+  }, []);
+
+  const handleCloseMobileWorkTypes = useCallback(() => {
+    setIsMobileWorkTypeOpen(false);
+  }, []);
+
+  const handleSelectLocationFromSidebar = useCallback((line, workType) => {
+    if (!line) return;
+    setFocusedLocationRequest({
+      line,
+      workType: workType || null,
+      seq: Date.now(),
+    });
+  }, []);
+
   const exportLinesWithLogs = useMemo(() => {
     return isExportPdfOpen ? computeLinesWithLogs(logs) : [];
   }, [isExportPdfOpen, logs]);
@@ -241,18 +278,37 @@ export default function App() {
         onOpenAllLogs={handleOpenAllLogs}
       />
 
-      {/* Main AutoCAD Map Workspace (White Mode, Responsive Fit, Zero Side-Clipping) */}
-      <main className="flex-1 min-h-0 max-w-[1720px] w-full mx-auto p-0 sm:px-6 sm:py-4 flex flex-col overflow-hidden md:overflow-visible">
-        <SchematicViewer
+      {/* Main 2-Column Monitoring Workspace: Left Table Sidebar + Right AutoCAD Map */}
+      <main className="flex-1 min-h-0 max-w-[1720px] w-full mx-auto p-0 sm:px-6 sm:py-4 flex flex-col lg:flex-row lg:items-stretch gap-0 lg:gap-4 overflow-hidden md:overflow-visible">
+        <WorkTypeSidebar
           logs={logs}
-          selectedLocation={selectedLocation}
-          onSelectLocation={handleSelectLocation}
-          isAdmin={isAdmin}
-          onOpenAddLog={handleOpenAddLog}
-          totalLogsCount={logs.length}
-          onOpenExportPdf={handleOpenExportPdf}
-          onOpenAllLogs={handleOpenAllLogs}
+          selectedWorkType={selectedWorkType}
+          activePopupLocationId={activePopupLocationId}
+          onSelectWorkType={handleSelectWorkType}
+          onSelectLocationRow={handleSelectLocationFromSidebar}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={handleToggleSidebarCollapse}
+          mobileOpen={isMobileWorkTypeOpen}
+          onCloseMobile={handleCloseMobileWorkTypes}
         />
+
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+          <SchematicViewer
+            logs={logs}
+            selectedLocation={selectedLocation}
+            onSelectLocation={handleSelectLocation}
+            isAdmin={isAdmin}
+            onOpenAddLog={handleOpenAddLog}
+            totalLogsCount={logs.length}
+            onOpenExportPdf={handleOpenExportPdf}
+            onOpenAllLogs={handleOpenAllLogs}
+            selectedWorkType={selectedWorkType}
+            onClearWorkType={handleClearWorkType}
+            focusedLocationRequest={focusedLocationRequest}
+            onOpenMobileWorkTypes={handleOpenMobileWorkTypes}
+            onActivePopupLocationChange={setActivePopupLocationId}
+          />
+        </div>
       </main>
 
       {/* Work History Drawer & Form (Read-only for public, Full CRUD for Admin) */}
