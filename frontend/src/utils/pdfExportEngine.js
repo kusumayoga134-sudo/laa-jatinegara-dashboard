@@ -1584,7 +1584,7 @@ export async function downloadMapPdf({
 }
 
 /**
- * 1-Click Direct Download Ultra HD PNG (600 DPI Lossless PNG for active year or single view)
+ * 1-Click Direct Download Ultra HD PNG (4x CAD Native = 13.100 x 7.340 px with automatic 3x fallback)
  */
 export async function downloadMapPng({
   linesWithLogs = [],
@@ -1592,20 +1592,69 @@ export async function downloadMapPng({
   showRadar = true,
   customCardPositions = {},
   yearMeta = null,
+  onProgress = null,
 }) {
-  const canvas = await renderUltraHdCanvas({
-    linesWithLogs,
-    showCallouts,
-    showRadar,
-    scale: 3.0, // 9825 x 5505 px Ultra HD on Desktop (auto-clamped safely on iOS)
-    customCardPositions,
-    yearMeta,
-  });
+  const { CANVAS_W, CANVAS_H } = VIRTUAL_CANVAS;
+  const candidateScales = [4.0, 3.0];
+  let pngBlob = null;
+  let actualW = Math.round(CANVAS_W * 4.0);
+  let actualH = Math.round(CANVAS_H * 4.0);
 
-  const pngBlob = await new Promise((resolve) => {
-    canvas.toBlob((blob) => resolve(blob), 'image/png');
-  });
-  releaseCanvasMemory(canvas);
+  for (let idx = 0; idx < candidateScales.length; idx++) {
+    const reqScale = candidateScales[idx];
+    const targetScale = resolveSafeExportScale(reqScale);
+    const estW = Math.round(CANVAS_W * targetScale);
+    const estH = Math.round(CANVAS_H * targetScale);
+
+    if (typeof onProgress === 'function') {
+      onProgress({
+        mode: 'png',
+        currentPage: 1,
+        totalPages: 1,
+        year: yearMeta?.year || null,
+        width: estW,
+        height: estH,
+        message:
+          idx === 0
+            ? `Merender PNG Ultra-HD (${estW.toLocaleString('id-ID')} × ${estH.toLocaleString('id-ID')} px)...`
+            : `Menyesuaikan ke mode hemat memori (${estW.toLocaleString('id-ID')} × ${estH.toLocaleString('id-ID')} px)...`,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+
+    let canvas = null;
+    try {
+      canvas = await renderUltraHdCanvas({
+        linesWithLogs,
+        showCallouts,
+        showRadar,
+        scale: targetScale,
+        customCardPositions,
+        yearMeta,
+      });
+
+      if (canvas.width < estW || canvas.height < estH) {
+        throw new Error(`Canvas size clamped (${canvas.width}x${canvas.height})`);
+      }
+
+      const blob = await new Promise((resolve) => {
+        canvas.toBlob((b) => resolve(b), 'image/png');
+      });
+
+      if (blob && blob.size > 0) {
+        pngBlob = blob;
+        actualW = canvas.width;
+        actualH = canvas.height;
+        releaseCanvasMemory(canvas);
+        break;
+      }
+    } catch {
+      // Graceful fallback to next lower scale (3x) if memory allocation fails
+    } finally {
+      releaseCanvasMemory(canvas);
+    }
+  }
+
   if (!pngBlob) throw new Error('Failed to generate PNG blob');
 
   const now = new Date();
@@ -1615,7 +1664,7 @@ export async function downloadMapPng({
     : `PETA_LAA_UPT_1.9_JATINEGARA_600DPI_${dateStr}.png`;
 
   triggerDownload(pngBlob, filename);
-  return filename;
+  return { filename, width: actualW, height: actualH, bytes: pngBlob.size };
 }
 
 /**
@@ -1760,5 +1809,5 @@ function triggerDownload(blob, filename) {
   setTimeout(() => {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-  }, 300);
+  }, 1500);
 }

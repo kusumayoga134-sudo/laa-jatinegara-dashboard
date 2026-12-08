@@ -513,18 +513,20 @@ export default function PdfExportModal({
     }
   };
 
-  // Export Active Year PNG HD Handler
+  // Export Active Year PNG HD Handler (4x CAD Native = 13.100 x 7.340 px)
   const handleDownloadPng = async (targetPage = activePage) => {
     if (!targetPage) return;
     setIsExporting(true);
     setExportProgress({
-      currentPage: targetPage.pageIndex,
-      totalPages: targetPage.totalPages,
+      mode: 'png',
+      currentPage: 1,
+      totalPages: 1,
       year: targetPage.year,
+      message: `Merender PNG Ultra-HD (13.100 × 7.340 px) — Tahun ${targetPage.year}...`,
     });
 
     try {
-      const filename = await downloadMapPng({
+      const result = await downloadMapPng({
         linesWithLogs: targetPage.yearLines,
         showCallouts,
         showRadar,
@@ -536,9 +538,15 @@ export default function PdfExportModal({
           locationCount: targetPage.locationCount,
           jobCount: targetPage.totalJobs,
         },
+        onProgress: (prog) => setExportProgress(prog),
       });
+      const filename = typeof result === 'string' ? result : result.filename;
+      const dimsLabel =
+        result && result.width && result.height
+          ? ` (${result.width.toLocaleString('id-ID')} × ${result.height.toLocaleString('id-ID')} px)`
+          : '';
       setExportSuccessMsg(
-        `Gambar Ultra HD Tahun ${targetPage.year} berhasil diunduh: ${filename}`
+        `Gambar Ultra HD Tahun ${targetPage.year}${dimsLabel} berhasil diunduh: ${filename}`
       );
       setTimeout(() => setExportSuccessMsg(null), 5000);
     } catch (err) {
@@ -721,7 +729,9 @@ export default function PdfExportModal({
             <span className="flex items-center gap-2 truncate">
               <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin shrink-0" />
               <span>
-                Menyusun PDF: Halaman {exportProgress.currentPage} dari {exportProgress.totalPages} (Tahun {exportProgress.year})...
+                {exportProgress.mode === 'png' && exportProgress.message
+                  ? exportProgress.message
+                  : `Menyusun PDF: Halaman ${exportProgress.currentPage} dari ${exportProgress.totalPages} (Tahun ${exportProgress.year})...`}
               </span>
             </span>
             <div className="w-28 sm:w-44 h-1.5 bg-slate-800 rounded-full overflow-hidden shrink-0">
