@@ -38,7 +38,6 @@ export default function PdfExportModal({
 }) {
   const { CANVAS_W, CANVAS_H } = VIRTUAL_CANVAS;
 
-  const [paperSize, setPaperSize] = useState('NATIVE'); // 'NATIVE' | 'A3' | 'A4'
   const [showCallouts, setShowCallouts] = useState(true);
   const [showRadar, setShowRadar] = useState(true);
 
@@ -468,7 +467,6 @@ export default function PdfExportModal({
         })),
         showCallouts,
         showRadar,
-        paperSize,
         quality: 0.96,
         onProgress: (prog) => setExportProgress(prog),
       });
@@ -800,22 +798,7 @@ export default function PdfExportModal({
             )}
           </div>
 
-          <div className="flex items-center justify-between md:justify-end gap-2 w-full md:w-auto">
-            <div className="flex items-center gap-1.5 min-w-0 max-w-[62%] sm:max-w-none">
-              <span className="text-slate-400 font-semibold text-[10.5px] sm:text-[11px] shrink-0">
-                Kertas:
-              </span>
-              <select
-                value={paperSize}
-                onChange={(e) => setPaperSize(e.target.value)}
-                className="bg-slate-800 border border-slate-700 text-slate-200 text-[10.5px] sm:text-xs font-bold rounded-lg px-2 py-1 focus:ring-1 focus:ring-red-500 outline-none cursor-pointer truncate max-w-full"
-              >
-                <option value="NATIVE">Format Asli CAD (3.275 × 1.835 px)</option>
-                <option value="A3">A3 Landscape (Standar Gambar Teknik)</option>
-                <option value="A4">A4 Landscape</option>
-              </select>
-            </div>
-
+          <div className="flex items-center justify-end gap-2 w-full md:w-auto">
             <div className="flex items-center space-x-0.5 sm:space-x-1 bg-slate-800/80 rounded-xl p-0.5 sm:p-1 border border-slate-700/80 shrink-0">
               <button
                 onClick={handleZoomOut}

@@ -1484,11 +1484,9 @@ export function buildPdfFromJpegBuffer(jpegBuffer, widthPx, heightPx, pageWidthP
 }
 
 /**
- * Resolve PDF page points for a given canvas dimension & paperSize
+ * Resolve native AutoCAD Format Asli CAD page points (strictly locked to 3275:1835 aspect ratio)
  */
-function resolvePdfPageDimensions(widthPx, heightPx, paperSize = 'NATIVE') {
-  if (paperSize === 'A4') return { pageWPt: 841.89, pageHPt: 595.28 };
-  if (paperSize === 'A3') return { pageWPt: 1190.55, pageHPt: 841.89 };
+function resolvePdfPageDimensions(widthPx, heightPx) {
   return { pageWPt: 1200, pageHPt: (1200 * heightPx) / widthPx };
 }
 
@@ -1527,7 +1525,6 @@ export async function downloadMapPdf({
   linesWithLogs = [],
   showCallouts = true,
   showRadar = true,
-  paperSize = 'NATIVE', // 'NATIVE' (Default CAD 3275:1835) | 'A3' | 'A4'
   quality = 0.98,
   customCardPositions = {},
   onProgress = null,
@@ -1554,30 +1551,17 @@ export async function downloadMapPdf({
       await new Promise((resolve) => setTimeout(resolve, 16));
     }
 
-    const yearMeta = spec.year
-      ? {
-          year: spec.year,
-          pageIndex: i + 1,
-          totalPages,
-          locationCount: spec.locationCount ?? spec.linesWithLogs.length,
-          jobCount:
-            spec.jobCount ??
-            spec.linesWithLogs.reduce((sum, item) => sum + (item.logs?.length || 0), 0),
-        }
-      : null;
-
     const canvas = await renderUltraHdCanvas({
       linesWithLogs: spec.linesWithLogs,
       showCallouts,
       showRadar,
       scale: 3.0,
       customCardPositions: spec.customCardPositions || {},
-      yearMeta,
       preloadedBaseImg: baseImg,
     });
 
     if (!pageDimensions) {
-      pageDimensions = resolvePdfPageDimensions(canvas.width, canvas.height, paperSize);
+      pageDimensions = resolvePdfPageDimensions(canvas.width, canvas.height);
     }
 
     const encoded = await encodeCanvasForPdf(canvas, quality);
