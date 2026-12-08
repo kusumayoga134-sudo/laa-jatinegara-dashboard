@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, memo } from 'react';
 import {
   Clock,
   Wrench,
@@ -14,16 +14,8 @@ import {
   FileText,
 } from 'lucide-react';
 
-export default function Header({
-  totalLogsCount = 85,
-  onOpenAllLogs,
-  isAdmin = false,
-  onOpenLogin,
-  onLogout,
-  onOpenAddLog,
-  onOpenExportPdf,
-}) {
-  const [time, setTime] = useState(new Date());
+function useLiveClock() {
+  const [time, setTime] = useState(() => new Date());
 
   useEffect(() => {
     const timer = setInterval(() => setTime(new Date()), 1000);
@@ -43,6 +35,53 @@ export default function Header({
     month: 'short',
     year: 'numeric',
   });
+
+  return { formattedTime, formattedDate };
+}
+
+const LiveClockMobile = memo(function LiveClockMobile() {
+  const { formattedTime } = useLiveClock();
+  return (
+    <div className="flex items-center space-x-1.5 text-slate-600 shrink-0">
+      <div className="flex items-center space-x-1 bg-slate-50 border border-slate-200/80 px-2 py-0.5 rounded-md text-[10px] font-bold">
+        <Clock className="w-3 h-3 text-blue-600 shrink-0" />
+        <span className="font-mono text-slate-800">{formattedTime}</span>
+        <span className="text-[8.5px] text-slate-500 font-semibold">WIB</span>
+      </div>
+    </div>
+  );
+});
+
+const LiveClockDesktop = memo(function LiveClockDesktop() {
+  const { formattedTime, formattedDate } = useLiveClock();
+  return (
+    <div className="h-11 bg-slate-50/90 border border-slate-200/90 rounded-xl px-3.5 flex items-center space-x-2.5 shadow-2xs shrink-0 text-left">
+      <div className="w-8 h-8 rounded-lg bg-blue-100/90 text-blue-600 flex items-center justify-center shrink-0 shadow-2xs">
+        <Clock className="w-4 h-4" />
+      </div>
+      <div>
+        <div className="text-[9.5px] text-slate-500 font-extrabold uppercase tracking-wider flex items-center gap-1 leading-none">
+          <span>WAKTU LAA</span>
+          <span className="text-[9px] font-semibold text-slate-400 capitalize">• {formattedDate}</span>
+        </div>
+        <div className="font-mono font-black text-slate-900 text-xs sm:text-sm flex items-center gap-1 mt-1 leading-none">
+          <span className="text-blue-600">{formattedTime}</span>
+          <span className="font-semibold text-slate-700 text-xs font-sans">WIB</span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const Header = memo(function Header({
+  totalLogsCount = 85,
+  onOpenAllLogs,
+  isAdmin = false,
+  onOpenLogin,
+  onLogout,
+  onOpenAddLog,
+  onOpenExportPdf,
+}) {
 
   return (
     <header className="bg-white/95 backdrop-blur-xl border-b border-slate-200/90 sticky top-0 z-40 shadow-xs select-none">
@@ -90,14 +129,8 @@ export default function Header({
 
           {/* Baris 2 (Bar Aksi Tipis): Status/Jam Ringkas (Kiri) & Tombol Login/Admin (Kanan) */}
           <div className="flex items-center justify-between gap-2 pt-0.5 min-h-[26px]">
-            {/* Kiri: Jam / Status Operasional Ringkas */}
-            <div className="flex items-center space-x-1.5 text-slate-600 shrink-0">
-              <div className="flex items-center space-x-1 bg-slate-50 border border-slate-200/80 px-2 py-0.5 rounded-md text-[10px] font-bold">
-                <Clock className="w-3 h-3 text-blue-600 shrink-0" />
-                <span className="font-mono text-slate-800">{formattedTime}</span>
-                <span className="text-[8.5px] text-slate-500 font-semibold">WIB</span>
-              </div>
-            </div>
+            {/* Kiri: Jam / Status Operasional Ringkas (Isolated 1s Clock) */}
+            <LiveClockMobile />
 
             {/* Kanan: Tombol Login / Admin Actions */}
             <div className="flex items-center space-x-1.5 shrink-0">
@@ -214,22 +247,8 @@ export default function Header({
               </button>
             )}
 
-            {/* Live Clock Widget */}
-            <div className="h-11 bg-slate-50/90 border border-slate-200/90 rounded-xl px-3.5 flex items-center space-x-2.5 shadow-2xs shrink-0 text-left">
-              <div className="w-8 h-8 rounded-lg bg-blue-100/90 text-blue-600 flex items-center justify-center shrink-0 shadow-2xs">
-                <Clock className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="text-[9.5px] text-slate-500 font-extrabold uppercase tracking-wider flex items-center gap-1 leading-none">
-                  <span>WAKTU LAA</span>
-                  <span className="text-[9px] font-semibold text-slate-400 capitalize">• {formattedDate}</span>
-                </div>
-                <div className="font-mono font-black text-slate-900 text-xs sm:text-sm flex items-center gap-1 mt-1 leading-none">
-                  <span className="text-blue-600">{formattedTime}</span>
-                  <span className="font-semibold text-slate-700 text-xs font-sans">WIB</span>
-                </div>
-              </div>
-            </div>
+            {/* Live Clock Widget (Isolated 1s Clock) */}
+            <LiveClockDesktop />
 
             {/* KAI Logo */}
             <div className="bg-white rounded-2xl px-3 py-1.5 border border-slate-200/80 shadow-xs hover:shadow-sm transition-all flex items-center justify-center h-11 w-24 shrink-0 overflow-hidden">
@@ -249,4 +268,6 @@ export default function Header({
       </div>
     </header>
   );
-}
+});
+
+export default Header;

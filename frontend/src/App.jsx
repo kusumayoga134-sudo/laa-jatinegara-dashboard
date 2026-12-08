@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Header from './components/Header';
 import SchematicViewer, { computeLinesWithLogs } from './components/SchematicViewer';
 import WorkHistoryPanel from './components/WorkHistoryPanel';
@@ -7,6 +7,38 @@ import PdfExportModal from './components/PdfExportModal';
 import { api } from './services/api';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 
+const ALL_LOGS_LOCATION = {
+  code: '',
+  title: 'Daftar Seluruh Riwayat Pekerjaan LAA',
+  km: 'Seluruh Lintas LAA 1.9',
+  category: 'TOTAL PEKERJAAN',
+  isAllLogs: true,
+};
+
+function areLogListsEqual(prevList, nextList) {
+  if (prevList === nextList) return true;
+  if (!Array.isArray(prevList) || !Array.isArray(nextList) || prevList.length !== nextList.length) {
+    return false;
+  }
+  for (let i = 0; i < prevList.length; i += 1) {
+    const a = prevList[i];
+    const b = nextList[i];
+    if (a === b) continue;
+    if (
+      a?.id !== b?.id ||
+      a?.targetId !== b?.targetId ||
+      a?.title !== b?.title ||
+      a?.km !== b?.km ||
+      a?.description !== b?.description ||
+      a?.date !== b?.date ||
+      a?.updatedAt !== b?.updatedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export default function App() {
   const [stations, setStations] = useState([]);
   const [switches, setSwitches] = useState([]);
@@ -14,6 +46,8 @@ export default function App() {
   
   const [selectedLocation, setSelectedLocation] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
+  const toastTimerRef = useRef(null);
+  const isMountedRef = useRef(true);
 
   // Authentication State (Dual System: Public Monitoring vs. Admin Mode)
   const [isAdmin, setIsAdmin] = useState(() => {
@@ -28,12 +62,23 @@ export default function App() {
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isExportPdfOpen, setIsExportPdfOpen] = useState(false);
 
-  const showToast = (message, type = 'success') => {
+  const showToast = useCallback((message, type = 'success') => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
     setToastMessage({ message, type });
-    setTimeout(() => setToastMessage(null), 4000);
-  };
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      if (isMountedRef.current) setToastMessage(null);
+    }, 4000);
+  }, []);
 
-  const loadInitialData = async () => {
+  const syncLogsIfChanged = useCallback((nextLogs) => {
+    if (!Array.isArray(nextLogs) || !isMountedRef.current) return;
+    setLogs((prev) => (areLogListsEqual(prev, nextLogs) ? prev : nextLogs));
+  }, []);
+
+  const loadInitialData = useCallback(async () => {
     try {
       // Clear legacy client-side ID blacklist so DB resets/imports always sync 1:1
       try {
@@ -46,63 +91,74 @@ export default function App() {
         api.getLogs(500).catch(() => ({ data: [] })),
       ]);
 
+      if (!isMountedRef.current) return;
       if (stationsRes.data) setStations(stationsRes.data);
       if (switchesRes.data) setSwitches(switchesRes.data);
-      if (Array.isArray(logsRes?.data)) setLogs(logsRes.data);
+      if (Array.isArray(logsRes?.data)) syncLogsIfChanged(logsRes.data);
     } catch (err) {
       console.error('Error loading initial data:', err);
     }
-  };
+  }, [syncLogsIfChanged]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     loadInitialData();
     const interval = setInterval(async () => {
       try {
         const logsRes = await api.getLogs(500);
-        if (Array.isArray(logsRes?.data)) setLogs(logsRes.data);
+        if (isMountedRef.current && Array.isArray(logsRes?.data)) {
+          syncLogsIfChanged(logsRes.data);
+        }
       } catch (err) {}
     }, 10000);
-    return () => clearInterval(interval);
-  }, []);
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(interval);
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, [loadInitialData, syncLogsIfChanged]);
 
   // Admin Login & Logout
-  const handleLoginSuccess = (adminData) => {
+  const handleLoginSuccess = useCallback((adminData) => {
     setIsAdmin(true);
     showToast(`Selamat datang, ${adminData.name || 'Admin UPT 1.9'}. Mode Admin Aktif.`, 'success');
-  };
+  }, [showToast]);
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     localStorage.removeItem('laa_admin_auth');
     setIsAdmin(false);
     showToast('Telah keluar dari Mode Admin. Beralih ke Mode Monitoring Pengguna.', 'success');
-  };
+  }, [showToast]);
 
   // CRUD Log Handlers
-  const handleAddLog = async (logData) => {
+  const handleAddLog = useCallback(async (logData) => {
     try {
       await api.createLog(logData);
       showToast('Catatan pekerjaan baru berhasil disimpan!', 'success');
       const logsRes = await api.getLogs(500);
-      if (Array.isArray(logsRes?.data)) setLogs(logsRes.data);
+      if (Array.isArray(logsRes?.data)) syncLogsIfChanged(logsRes.data);
     } catch (err) {
       showToast(err.message || 'Gagal menyimpan catatan pekerjaan', 'error');
       throw err;
     }
-  };
+  }, [showToast, syncLogsIfChanged]);
 
-  const handleUpdateLog = async (id, logData) => {
+  const handleUpdateLog = useCallback(async (id, logData) => {
     try {
       await api.updateLog(id, logData);
       showToast('Catatan pekerjaan berhasil diperbarui!', 'success');
       const logsRes = await api.getLogs(500);
-      if (Array.isArray(logsRes?.data)) setLogs(logsRes.data);
+      if (Array.isArray(logsRes?.data)) syncLogsIfChanged(logsRes.data);
     } catch (err) {
       showToast(err.message || 'Gagal memperbarui catatan pekerjaan', 'error');
       throw err;
     }
-  };
+  }, [showToast, syncLogsIfChanged]);
 
-  const handleDeleteLog = async (id) => {
+  const handleDeleteLog = useCallback(async (id) => {
     const numId = Number(id);
     // 1. Optimistic instant removal from state
     setLogs((prev) => prev.filter((l) => Number(l.id) !== numId && String(l.id) !== String(id)));
@@ -112,16 +168,16 @@ export default function App() {
       await api.deleteLog(id);
       showToast('Catatan pekerjaan berhasil dihapus!', 'success');
       const logsRes = await api.getLogs(500);
-      if (Array.isArray(logsRes?.data)) setLogs(logsRes.data);
+      if (Array.isArray(logsRes?.data)) syncLogsIfChanged(logsRes.data);
     } catch (err) {
       showToast(err.message || 'Gagal menghapus catatan pekerjaan', 'error');
       const logsRes = await api.getLogs(500).catch(() => null);
-      if (Array.isArray(logsRes?.data)) setLogs(logsRes.data);
+      if (Array.isArray(logsRes?.data)) syncLogsIfChanged(logsRes.data);
     }
-  };
+  }, [showToast, syncLogsIfChanged]);
 
   // Quick Open Add Log from Header or Line (Directly opens the input modal prefilled without showing history drawer)
-  const handleOpenAddLog = (lineTarget) => {
+  const handleOpenAddLog = useCallback((lineTarget) => {
     if (lineTarget) {
       setSelectedLocation({
         ...lineTarget,
@@ -139,7 +195,15 @@ export default function App() {
         isAllLogs: true,
       });
     }
-  };
+  }, []);
+
+  const handleOpenLogin = useCallback(() => setIsLoginModalOpen(true), []);
+  const handleCloseLogin = useCallback(() => setIsLoginModalOpen(false), []);
+  const handleOpenExportPdf = useCallback(() => setIsExportPdfOpen(true), []);
+  const handleCloseExportPdf = useCallback(() => setIsExportPdfOpen(false), []);
+  const handleOpenAllLogs = useCallback(() => setSelectedLocation(ALL_LOGS_LOCATION), []);
+  const handleCloseLocation = useCallback(() => setSelectedLocation(null), []);
+  const handleSelectLocation = useCallback((loc) => setSelectedLocation(loc), []);
 
   const exportLinesWithLogs = useMemo(() => {
     return isExportPdfOpen ? computeLinesWithLogs(logs) : [];
@@ -170,19 +234,11 @@ export default function App() {
       <Header
         totalLogsCount={logs.length}
         isAdmin={isAdmin}
-        onOpenLogin={() => setIsLoginModalOpen(true)}
+        onOpenLogin={handleOpenLogin}
         onLogout={handleLogout}
         onOpenAddLog={handleOpenAddLog}
-        onOpenExportPdf={() => setIsExportPdfOpen(true)}
-        onOpenAllLogs={() =>
-          setSelectedLocation({
-            code: '',
-            title: 'Daftar Seluruh Riwayat Pekerjaan LAA',
-            km: 'Seluruh Lintas LAA 1.9',
-            category: 'TOTAL PEKERJAAN',
-            isAllLogs: true,
-          })
-        }
+        onOpenExportPdf={handleOpenExportPdf}
+        onOpenAllLogs={handleOpenAllLogs}
       />
 
       {/* Main AutoCAD Map Workspace (White Mode, Responsive Fit, Zero Side-Clipping) */}
@@ -190,20 +246,12 @@ export default function App() {
         <SchematicViewer
           logs={logs}
           selectedLocation={selectedLocation}
-          onSelectLocation={(loc) => setSelectedLocation(loc)}
+          onSelectLocation={handleSelectLocation}
           isAdmin={isAdmin}
           onOpenAddLog={handleOpenAddLog}
           totalLogsCount={logs.length}
-          onOpenExportPdf={() => setIsExportPdfOpen(true)}
-          onOpenAllLogs={() =>
-            setSelectedLocation({
-              code: '',
-              title: 'Daftar Seluruh Riwayat Pekerjaan LAA',
-              km: 'Seluruh Lintas LAA 1.9',
-              category: 'TOTAL PEKERJAAN',
-              isAllLogs: true,
-            })
-          }
+          onOpenExportPdf={handleOpenExportPdf}
+          onOpenAllLogs={handleOpenAllLogs}
         />
       </main>
 
@@ -213,25 +261,25 @@ export default function App() {
           locationData={selectedLocation}
           logs={logs}
           isAdmin={isAdmin}
-          onClose={() => setSelectedLocation(null)}
+          onClose={handleCloseLocation}
           onAddLog={handleAddLog}
           onUpdateLog={handleUpdateLog}
           onDeleteLog={handleDeleteLog}
-          onOpenLogin={() => setIsLoginModalOpen(true)}
+          onOpenLogin={handleOpenLogin}
         />
       )}
 
       {/* Admin Login Modal (Security: User 1.9, Password 191) */}
       <LoginModal
         isOpen={isLoginModalOpen}
-        onClose={() => setIsLoginModalOpen(false)}
+        onClose={handleCloseLogin}
         onLoginSuccess={handleLoginSuccess}
       />
 
       {/* Ultra HD PDF & Print Export Modal */}
       <PdfExportModal
         isOpen={isExportPdfOpen}
-        onClose={() => setIsExportPdfOpen(false)}
+        onClose={handleCloseExportPdf}
         linesWithLogs={exportLinesWithLogs}
       />
 
