@@ -454,7 +454,10 @@ export function computeCalloutLayout({
     });
   };
 
-  // Partition into Zones matching CAD geometry
+  // Partition into Zones matching CAD geometry.
+  // ATURAN MERGE MUTLAK: Setiap (year, targetId) yang sudah punya posisi tersimpan
+  // langsung dikunci ke placedCards lebih dulu; auto-layout HANYA menghitung titik baru.
+  const placedCards = [];
   const topLeftCards = [];
   const topRightCards = [];
   const midUpperCards = [];
@@ -462,6 +465,19 @@ export function computeCalloutLayout({
   const bottomCards = [];
 
   items.forEach((item) => {
+    const custom = customPositions[item.id];
+    const cx = custom && custom.x !== undefined ? Number(custom.x) : NaN;
+    const cy = custom && custom.y !== undefined ? Number(custom.y) : NaN;
+
+    if (Number.isFinite(cx) && Number.isFinite(cy)) {
+      item.x = Math.max(0, Math.min(CANVAS_W - item.w, Math.round(cx)));
+      item.y = Math.max(0, Math.min(CANVAS_H - item.h, Math.round(cy)));
+      item.isManual = true;
+      item.isUpper = item.y + item.h / 2 <= item.radarY;
+      placedCards.push(item);
+      return;
+    }
+
     if (item.radarY <= 835) {
       // Zona Atas: St. Jatinegara & Klender/Buaran HILIR (arrows point DOWN)
       item.isUpper = true;
@@ -484,8 +500,6 @@ export function computeCalloutLayout({
       midLowerCards.push(item);
     }
   });
-
-  const placedCards = [];
 
   // 1. Zona Atas Left (St. Jatinegara): shelves above Y=382 (184, 248, 310)
   placeOnStaggeredShelves(
@@ -537,17 +551,6 @@ export function computeCalloutLayout({
   );
 
   const allCards = placedCards;
-
-  // Apply User Manual Drag-and-Drop Overrides (if any)
-  allCards.forEach((card) => {
-    const custom = customPositions[card.id];
-    if (custom && typeof custom.x === 'number' && typeof custom.y === 'number') {
-      card.x = Math.max(0, Math.min(CANVAS_W - card.w, Math.round(custom.x)));
-      card.y = Math.max(0, Math.min(CANVAS_H - card.h, Math.round(custom.y)));
-      card.isManual = true;
-      card.isUpper = card.y + card.h / 2 <= card.radarY;
-    }
-  });
 
   // Sort cleanly by radarX again for deterministic elbow staggering
   allCards.sort((a, b) => a.radarX - b.radarX);

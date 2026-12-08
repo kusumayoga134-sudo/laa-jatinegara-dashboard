@@ -30,6 +30,11 @@ import {
   printMapWindow,
 } from '../utils/pdfExportEngine';
 import { CategoryBadgeIcon, detectLogCategories } from './CategoryBeaconIcons';
+import {
+  api,
+  getCachedCalloutPositions,
+  saveCachedCalloutPositions,
+} from '../services/api';
 
 export default function PdfExportModal({
   isOpen,
@@ -56,8 +61,15 @@ export default function PdfExportModal({
   const [activeYear, setActiveYear] = useState(null);
   const hasInitializedYearsRef = useRef(false);
 
-  // Independent per-year manual drag overrides: { [year]: { [cardId]: { x, y } } }
-  const [positionsByYear, setPositionsByYear] = useState({});
+  // Permanent per-year manual positions synced with Neon DB + localStorage instant cache
+  const [positionsByYear, setPositionsByYear] = useState(() => getCachedCalloutPositions());
+  const positionsByYearRef = useRef(positionsByYear);
+  positionsByYearRef.current = positionsByYear;
+
+  const [positionSaveStatus, setPositionSaveStatus] = useState(null); // null | 'saving' | 'saved' | 'error'
+  const dirtyLocalKeysRef = useRef(new Set());
+  const pendingSavePromiseRef = useRef(null);
+
   const [draggingCard, setDraggingCard] = useState(null); // { year, id }
   const cardDragRef = useRef(null);
   const pagePaperRefs = useRef({});
@@ -89,6 +101,50 @@ export default function PdfExportModal({
       setSelectedYears((prev) => prev.filter((y) => allYears.includes(y)));
     }
   }, [isOpen, yearSummaryList]);
+
+  // Synchronize permanent callout positions from Neon PostgreSQL whenever modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    dirtyLocalKeysRef.current.clear();
+
+    const cached = getCachedCalloutPositions();
+    if (cached && Object.keys(cached).length > 0) {
+      setPositionsByYear((prev) => ({ ...cached, ...prev }));
+    }
+
+    api.getCalloutPositions().then((res) => {
+      if (cancelled || !res?.data) return;
+      const serverData = res.data;
+
+      setPositionsByYear((prev) => {
+        // Merge server Neon positions cleanly while preserving any local edit made while fetching
+        const merged = {};
+        Object.entries(serverData).forEach(([yKey, cards]) => {
+          merged[yKey] = { ...(cards || {}) };
+        });
+
+        dirtyLocalKeysRef.current.forEach((compositeKey) => {
+          const sep = compositeKey.indexOf('::');
+          if (sep <= 0) return;
+          const yKey = compositeKey.slice(0, sep);
+          const targetId = compositeKey.slice(sep + 2);
+          const localVal = prev?.[yKey]?.[targetId];
+          if (localVal && Number.isFinite(localVal.x) && Number.isFinite(localVal.y)) {
+            if (!merged[yKey]) merged[yKey] = {};
+            merged[yKey][targetId] = localVal;
+          }
+        });
+
+        saveCachedCalloutPositions(merged);
+        return merged;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   // Ensure chronological ascending order of selected years at all times
   const selectedYearsSorted = useMemo(() => {
@@ -156,7 +212,6 @@ export default function PdfExportModal({
         cards,
         locationCount: yearLines.length,
         totalJobs,
-        customCount: Object.keys(customPositions).length,
       };
     });
   }, [selectedYearsSorted, linesWithLogs, positionsByYear]);
@@ -280,35 +335,6 @@ export default function PdfExportModal({
     }
   };
 
-  // Reset manual callout positions ONLY for targetYear (default activeYear)
-  const handleResetCalloutsForYear = (targetYear = activeYear) => {
-    if (!targetYear) return;
-    setPositionsByYear((prev) => {
-      if (!prev[targetYear]) return prev;
-      const next = { ...prev };
-      delete next[targetYear];
-      return next;
-    });
-  };
-
-  // ========================================================
-  // UNIFIED POINTER EVENTS CALLOUT DRAG-AND-DROP (PER-YEAR ISOLATED)
-  // ========================================================
-  const handleCardPointerDown = (e, card, pageYear) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-
-    setActiveYear(pageYear);
-
-    const rect = pagePaperRefs.current[pageYear]?.getBoundingClientRect();
-    const actualScale = rect && rect.width > 0 ? rect.width / CANVAS_W : currentScale;
-
-    const target = e.currentTarget;
-    try {
-      target.setPointerCapture(e.pointerId);
-    } catch {}
-
     cardDragRef.current = {
       cardYear: pageYear,
       cardId: card.id,
@@ -317,6 +343,9 @@ export default function PdfExportModal({
       startClientY: e.clientY,
       startCardX: card.x,
       startCardY: card.y,
+      latestX: card.x,
+      latestY: card.y,
+      hasMoved: false,
       cardW: card.w || VIRTUAL_CANVAS.CARD_W,
       cardH: card.h || VIRTUAL_CANVAS.CARD_H,
       actualScale: actualScale > 0 ? actualScale : 1,
@@ -329,6 +358,44 @@ export default function PdfExportModal({
   useEffect(() => {
     if (!draggingCard) return;
 
+    const persistDraggedPosition = (dragSnapshot) => {
+      if (!dragSnapshot || !dragSnapshot.hasMoved) return;
+
+      const yearKey = String(dragSnapshot.cardYear);
+      const targetId = dragSnapshot.cardId;
+      const finalX = dragSnapshot.latestX;
+      const finalY = dragSnapshot.latestY;
+
+      dirtyLocalKeysRef.current.add(`${yearKey}::${targetId}`);
+
+      const nextMap = {
+        ...(positionsByYearRef.current || {}),
+        [yearKey]: {
+          ...(positionsByYearRef.current?.[yearKey] || {}),
+          [targetId]: { x: finalX, y: finalY },
+        },
+      };
+      positionsByYearRef.current = nextMap;
+      saveCachedCalloutPositions(nextMap);
+
+      setPositionSaveStatus('saving');
+      const saveTask = api
+        .saveCalloutPositions({
+          year: Number(yearKey),
+          targetId,
+          x: finalX,
+          y: finalY,
+        })
+        .then(() => {
+          setPositionSaveStatus('saved');
+        })
+        .catch(() => {
+          setPositionSaveStatus('error');
+        });
+
+      pendingSavePromiseRef.current = saveTask;
+    };
+
     const stopDragging = () => {
       const drag = cardDragRef.current;
       if (drag?.targetElement && drag.pointerId !== undefined) {
@@ -338,6 +405,9 @@ export default function PdfExportModal({
       }
       cardDragRef.current = null;
       setDraggingCard(null);
+      if (drag) {
+        persistDraggedPosition(drag);
+      }
     };
 
     const handlePointerMove = (e) => {
@@ -355,6 +425,12 @@ export default function PdfExportModal({
 
       const nextX = Math.max(0, Math.min(CANVAS_W - drag.cardW, Math.round(drag.startCardX + deltaX)));
       const nextY = Math.max(0, Math.min(CANVAS_H - drag.cardH, Math.round(drag.startCardY + deltaY)));
+
+      drag.latestX = nextX;
+      drag.latestY = nextY;
+      if (nextX !== drag.startCardX || nextY !== drag.startCardY) {
+        drag.hasMoved = true;
+      }
 
       setPositionsByYear((prev) => ({
         ...prev,
@@ -457,11 +533,15 @@ export default function PdfExportModal({
     });
 
     try {
+      if (pendingSavePromiseRef.current) {
+        await pendingSavePromiseRef.current.catch(() => {});
+      }
+      const latestPositions = positionsByYearRef.current || positionsByYear;
       const filename = await downloadMapPdf({
         pages: pagesData.map((p) => ({
           year: p.year,
           linesWithLogs: p.yearLines,
-          customCardPositions: positionsByYear[p.year] || {},
+          customCardPositions: latestPositions[p.year] || {},
           locationCount: p.locationCount,
           jobCount: p.totalJobs,
         })),
@@ -493,11 +573,15 @@ export default function PdfExportModal({
     });
 
     try {
+      if (pendingSavePromiseRef.current) {
+        await pendingSavePromiseRef.current.catch(() => {});
+      }
+      const latestPositions = positionsByYearRef.current || positionsByYear;
       await printMapWindow({
         pages: pagesData.map((p) => ({
           year: p.year,
           linesWithLogs: p.yearLines,
-          customCardPositions: positionsByYear[p.year] || {},
+          customCardPositions: latestPositions[p.year] || {},
           locationCount: p.locationCount,
           jobCount: p.totalJobs,
         })),
@@ -526,11 +610,15 @@ export default function PdfExportModal({
     });
 
     try {
+      if (pendingSavePromiseRef.current) {
+        await pendingSavePromiseRef.current.catch(() => {});
+      }
+      const latestPositions = positionsByYearRef.current || positionsByYear;
       const result = await downloadMapPng({
         linesWithLogs: targetPage.yearLines,
         showCallouts,
         showRadar,
-        customCardPositions: positionsByYear[targetPage.year] || {},
+        customCardPositions: latestPositions[targetPage.year] || {},
         yearMeta: {
           year: targetPage.year,
           pageIndex: targetPage.pageIndex,
@@ -791,20 +879,34 @@ export default function PdfExportModal({
               </span>
             </label>
 
-            {showCallouts && activePage && (
-              <button
-                onClick={() => handleResetCalloutsForYear(activePage.year)}
-                disabled={activePage.customCount === 0}
-                data-reset-active-year-btn="true"
-                className="flex items-center gap-1 px-2.5 py-0.5 sm:py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[10.5px] sm:text-[11px] font-bold transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-                title={`Kembalikan tata letak auto-layout khusus halaman Tahun ${activePage.year}`}
+            {positionSaveStatus && (
+              <span
+                data-position-save-status={positionSaveStatus}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border transition-opacity ${
+                  positionSaveStatus === 'saving'
+                    ? 'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                    : positionSaveStatus === 'saved'
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                    : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                }`}
               >
-                <RotateCcw className="w-3 h-3 text-amber-400" />
-                <span>Reset Posisi ({activePage.year})</span>
-                {activePage.customCount > 0 && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                {positionSaveStatus === 'saving' ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    <span>Menyimpan posisi...</span>
+                  </>
+                ) : positionSaveStatus === 'saved' ? (
+                  <>
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    <span>Posisi tersimpan</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle className="w-3 h-3 shrink-0" />
+                    <span>Tersimpan lokal (offline)</span>
+                  </>
                 )}
-              </button>
+              </span>
             )}
           </div>
 
@@ -934,12 +1036,6 @@ export default function PdfExportModal({
                         >
                           Hal {page.pageIndex} • {page.year}
                         </span>
-                        {page.customCount > 0 && (
-                          <span
-                            className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
-                            title={`${page.customCount} posisi disesuaikan`}
-                          />
-                        )}
                       </div>
                       <div className="text-[10px] font-semibold text-slate-400 px-0.5 truncate">
                         ({page.locationCount} Kotak / {page.totalJobs} Pekerjaan)
@@ -1038,20 +1134,6 @@ export default function PdfExportModal({
                             <span className="font-bold text-slate-300 bg-slate-800/90 px-2 py-0.5 rounded-md border border-slate-700">
                               {page.locationCount} Kotak • {page.totalJobs} Pekerjaan
                             </span>
-
-                            {page.customCount > 0 && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleResetCalloutsForYear(page.year);
-                                }}
-                                className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold cursor-pointer"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                <span>Reset ({page.year})</span>
-                              </button>
-                            )}
 
                             <button
                               type="button"

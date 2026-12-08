@@ -61,6 +61,29 @@ const saveLocalLogs = (logs) => {
   } catch {}
 };
 
+const CALLOUT_POS_CACHE_KEY = 'laa_pdf_callout_positions_v1';
+
+export const getCachedCalloutPositions = () => {
+  try {
+    const raw = localStorage.getItem(CALLOUT_POS_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return {};
+};
+
+export const saveCachedCalloutPositions = (positionsByYear) => {
+  try {
+    if (positionsByYear && typeof positionsByYear === 'object') {
+      localStorage.setItem(CALLOUT_POS_CACHE_KEY, JSON.stringify(positionsByYear));
+    }
+  } catch {}
+};
+
 export const api = {
   // Auth Login (Security: User 1.9, Password 191)
   async login(username, password) {
@@ -329,5 +352,45 @@ export const api = {
       if (res.ok) return await res.json();
     } catch {}
     return { success: true, data: { id, isAcknowledged: true } };
+  },
+
+  // PDF Callout Positions (Permanent per-year storage in Neon DB + instant local cache)
+  async getCalloutPositions() {
+    try {
+      const res = await fetch(`${BASE_URL}/callout-positions`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const json = await res.json();
+        if (json?.success && json.data && typeof json.data === 'object') {
+          saveCachedCalloutPositions(json.data);
+          return { success: true, data: json.data, source: 'neon' };
+        }
+      }
+    } catch {}
+    return {
+      success: false,
+      data: getCachedCalloutPositions(),
+      source: 'cache',
+    };
+  },
+
+  async saveCalloutPositions(payload) {
+    const res = await fetch(`${BASE_URL}/callout-positions`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    const json = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.message || `HTTP ${res.status} saat menyimpan posisi callout`);
+    }
+    return json;
   },
 };
