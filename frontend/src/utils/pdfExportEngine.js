@@ -6,6 +6,7 @@
  */
 
 import {
+  MONTH_NAMES_ID,
   resolveLogTime,
   resolveLogKilometer,
   resolveLogDescription,
@@ -62,10 +63,7 @@ export function getCleanLogDetails(log, line = null) {
     .replace(/_/g, ' ')
     .trim();
 
-  const { tahun, bulan, label: timeLabel } = resolveLogTime(log);
-  const kilometer = resolveLogKilometer(log, line);
-  const description = resolveLogDescription(log);
-  const hasDescription = hasRealDescription(log);
+  const label = [bulan, tahun].filter(Boolean).join(' ').trim() || String(tahun);
   const lokasi = (log?.targetCode || line?.title || line?.code || 'Lintas LAA 1.9').trim();
 
   return {
@@ -78,6 +76,111 @@ export function getCleanLogDetails(log, line = null) {
     description,
     hasDescription,
   };
+}
+
+/**
+ * Resolve numeric sort index for Indonesian month (0 = JANUARI .. 11 = DESEMBER)
+ */
+export function getMonthSortIndex(log) {
+  const { bulan } = resolveLogTime(log);
+  const idx = MONTH_NAMES_ID.indexOf(String(bulan || '').trim().toUpperCase());
+  return idx >= 0 ? idx : 99;
+}
+
+/**
+ * Sort work logs chronologically within a year (Januari -> Desember)
+ */
+export function sortLogsChronologically(logs = []) {
+  return [...logs].sort((a, b) => {
+    const mA = getMonthSortIndex(a);
+    const mB = getMonthSortIndex(b);
+    if (mA !== mB) return mA - mB;
+    const tA = new Date(a?.timestamp || a?.createdAt || 0).getTime() || 0;
+    const tB = new Date(b?.timestamp || b?.createdAt || 0).getTime() || 0;
+    if (tA !== tB) return tA - tB;
+    return Number(a?.id || 0) - Number(b?.id || 0);
+  });
+}
+
+/**
+ * Extract unique sorted years (ascending) and counts dynamically from active linesWithLogs
+ */
+export function extractAvailableYearsSummary(linesWithLogs = []) {
+  const yearMap = new Map();
+
+  linesWithLogs.forEach((item) => {
+    const lineId = item?.line?.id || item?.line?.code;
+    const logs = Array.isArray(item?.logs) ? item.logs : [];
+    logs.forEach((log) => {
+      const { tahun } = resolveLogTime(log);
+      const yearStr = String(tahun || '').trim();
+      if (!yearStr) return;
+
+      if (!yearMap.has(yearStr)) {
+        yearMap.set(yearStr, { year: yearStr, totalJobs: 0, locationIds: new Set() });
+      }
+      const entry = yearMap.get(yearStr);
+      entry.totalJobs += 1;
+      if (lineId) entry.locationIds.add(lineId);
+    });
+  });
+
+  return Array.from(yearMap.values())
+    .sort((a, b) => Number(a.year) - Number(b.year) || a.year.localeCompare(b.year))
+    .map((entry) => ({
+      year: entry.year,
+      totalJobs: entry.totalJobs,
+      locationCount: entry.locationIds.size,
+    }));
+}
+
+/**
+ * Filter linesWithLogs exclusively for a single year Y (logs sorted Januari -> Desember)
+ * Locations without jobs in year Y are excluded so no radar dots or callouts render for them.
+ */
+export function filterLinesWithLogsByYear(linesWithLogs = [], year) {
+  const targetYear = String(year || '').trim();
+  if (!targetYear) return [];
+
+  const filtered = [];
+  linesWithLogs.forEach((item) => {
+    const logs = Array.isArray(item?.logs) ? item.logs : [];
+    const matchingLogs = logs.filter((log) => String(resolveLogTime(log).tahun || '').trim() === targetYear);
+    if (matchingLogs.length > 0) {
+      filtered.push({
+        ...item,
+        logs: sortLogsChronologically(matchingLogs),
+      });
+    }
+  });
+
+  return filtered;
+}
+
+/**
+ * Format automatic PDF filename reflecting selected sorted years & page count
+ */
+export function formatMultiYearPdfFilename(yearsSorted = [], now = new Date()) {
+  const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
+  const cleanYears = yearsSorted.map((y) => String(y).trim()).filter(Boolean);
+
+  if (cleanYears.length === 0) {
+    return `PETA_LAA_UPT_1.9_JATINEGARA_600DPI_${dateStr}.pdf`;
+  }
+  if (cleanYears.length === 1) {
+    return `PETA_LAA_UPT_1.9_JATINEGARA_TAHUN_${cleanYears[0]}_${dateStr}.pdf`;
+  }
+
+  const nums = cleanYears.map(Number);
+  const isConsecutive =
+    nums.every((n) => Number.isFinite(n)) &&
+    nums.every((n, idx) => idx === 0 || n === nums[idx - 1] + 1);
+
+  const yearsPart = isConsecutive
+    ? `${cleanYears[0]}-${cleanYears[cleanYears.length - 1]}`
+    : cleanYears.join('_');
+
+  return `PETA_LAA_UPT_1.9_JATINEGARA_${yearsPart}_${cleanYears.length}HAL_${dateStr}.pdf`;
 }
 
 /**
@@ -1068,6 +1171,62 @@ export function resolveSafeExportScale(requestedScale = 3.0) {
 }
 
 /**
+ * Draw crisp CAD year & page identity stamp in the verified top-header white gap
+ * (X = 2435..2800, Y = 52..128 — safely between Map Title and KAI Logo)
+ */
+function drawYearStampBadge(ctx, yearMeta, safeScale) {
+  if (!yearMeta || !yearMeta.year) return;
+
+  const boxX = 2435 * safeScale;
+  const boxY = 52 * safeScale;
+  const boxW = 365 * safeScale;
+  const boxH = 76 * safeScale;
+  const radius = 8 * safeScale;
+
+  ctx.save();
+  ctx.fillStyle = '#f8fafc';
+  roundRect(ctx, boxX, boxY, boxW, boxH, radius);
+  ctx.fill();
+
+  ctx.strokeStyle = '#1d4ed8';
+  ctx.lineWidth = 2.2 * safeScale;
+  roundRect(ctx, boxX, boxY, boxW, boxH, radius);
+  ctx.stroke();
+
+  // Blue left accent strip
+  ctx.save();
+  roundRect(ctx, boxX, boxY, boxW, boxH, radius);
+  ctx.clip();
+  ctx.fillStyle = '#2563eb';
+  ctx.fillRect(boxX, boxY, 8 * safeScale, boxH);
+  ctx.restore();
+
+  const textCenterX = boxX + (boxW + 8 * safeScale) / 2;
+  const pageText =
+    yearMeta.pageIndex && yearMeta.totalPages
+      ? `TAHUN ${yearMeta.year}  •  Hal ${yearMeta.pageIndex} / ${yearMeta.totalPages}`
+      : `TAHUN ${yearMeta.year}`;
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `900 ${21 * safeScale}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  ctx.fillText(pageText, textCenterX, boxY + 29 * safeScale);
+
+  if (yearMeta.locationCount != null && yearMeta.jobCount != null) {
+    ctx.fillStyle = '#1d4ed8';
+    ctx.font = `700 ${14.5 * safeScale}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    ctx.fillText(
+      `${yearMeta.locationCount} Kotak  •  ${yearMeta.jobCount} Pekerjaan`,
+      textCenterX,
+      boxY + 55 * safeScale
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
  * Generate Ultra HD Canvas from CAD base map + radar dots + callout cards
  * Uses Native AutoCAD Model 4 Canvas (3275 x 1835 px) scaled by `scale` (e.g. 3.0 = 9825 x 5505 px)
  */
@@ -1077,6 +1236,8 @@ export async function renderUltraHdCanvas({
   showRadar = true,
   scale = 3.0, // 3.0 scale gives 9825 x 5505 px (True Ultra HD 600 DPI)
   customCardPositions = {},
+  yearMeta = null,
+  preloadedBaseImg = null,
 }) {
   const { CANVAS_W, CANVAS_H } = VIRTUAL_CANVAS;
   const safeScale = resolveSafeExportScale(scale);
@@ -1097,14 +1258,17 @@ export async function renderUltraHdCanvas({
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, totalWidth, totalHeight);
 
-  // Load Model 5 Ultra-HD Lossless CAD Background image (9825 x 5505 px, cache-buster ?v=model5)
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  await new Promise((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('Failed to load base CAD map image'));
-    img.src = '/peta-laa-model5-hd.png?v=model5';
-  });
+  // Load Model 5 Ultra-HD Lossless CAD Background image once or reuse preloaded instance
+  let img = preloadedBaseImg;
+  if (!img) {
+    img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Failed to load base CAD map image'));
+      img.src = '/peta-laa-model5-hd.png?v=model5';
+    });
+  }
 
   // Draw CAD map precisely in full canvas
   ctx.drawImage(img, 0, 0, totalWidth, totalHeight);
@@ -1113,6 +1277,11 @@ export async function renderUltraHdCanvas({
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 2 * safeScale;
   ctx.strokeRect(0, 0, totalWidth, totalHeight);
+
+  // Draw Year & Page Stamp in safe header white space (if multi-year/year-filtered export)
+  if (yearMeta) {
+    drawYearStampBadge(ctx, yearMeta, safeScale);
+  }
 
   // Calculate layout of callout cards
   const preparedCards = computeCalloutLayout({
@@ -1204,21 +1373,28 @@ export async function renderUltraHdCanvas({
 }
 
 /**
- * Assemble a valid PDF 1.4 binary document wrapping an image XObject buffer
+ * Assemble a valid Multi-Page PDF 1.4 binary document wrapping N encoded image XObjects
+ * Each page gets 3 PDF objects: Page (pageObjId), Image XObject (imgObjId), Content Stream (cntObjId).
  */
-function assembleSingleImagePdf(imageDictHeader, streamBuffer, pageWidthPt, pageHeightPt) {
-  const obj1 = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
-  const obj2 = '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n';
-  const obj3 = `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidthPt.toFixed(2)} ${pageHeightPt.toFixed(2)}] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`;
+export function assembleMultiPageImagePdf(encodedPages, pageWidthPt, pageHeightPt) {
+  const pageCount = encodedPages.length;
+  if (pageCount === 0) {
+    throw new Error('Tidak ada halaman PDF untuk disusun');
+  }
 
-  const imgHeader = `4 0 obj\n${imageDictHeader}\nstream\n`;
-  const imgFooter = '\nendstream\nendobj\n';
-
-  const contentStream = `q\n${pageWidthPt.toFixed(2)} 0 0 ${pageHeightPt.toFixed(2)} 0 0 cm\n/Im1 Do\nQ\n`;
-  const obj5 = `5 0 obj\n<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`;
+  const pageKids = [];
+  for (let i = 0; i < pageCount; i++) {
+    pageKids.push(`${3 + i * 3} 0 R`);
+  }
 
   const header = '%PDF-1.4\n';
+  const obj1 = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+  const obj2 = `2 0 obj\n<< /Type /Pages /Kids [${pageKids.join(' ')}] /Count ${pageCount} >>\nendobj\n`;
 
+  const wPt = pageWidthPt.toFixed(2);
+  const hPt = pageHeightPt.toFixed(2);
+
+  // Pre-build ASCII fragments per page & calculate exact byte offsets
   const offsets = [];
   let currentOffset = header.length;
 
@@ -1228,35 +1404,39 @@ function assembleSingleImagePdf(imageDictHeader, streamBuffer, pageWidthPt, page
   offsets.push(currentOffset);
   currentOffset += obj2.length;
 
-  offsets.push(currentOffset);
-  currentOffset += obj3.length;
+  const pageChunks = encodedPages.map((page, i) => {
+    const pageObjId = 3 + i * 3;
+    const imgObjId = 4 + i * 3;
+    const cntObjId = 5 + i * 3;
 
-  offsets.push(currentOffset);
-  currentOffset += imgHeader.length + streamBuffer.length + imgFooter.length;
+    const pageObj = `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] /Resources << /XObject << /Im1 ${imgObjId} 0 R >> >> /Contents ${cntObjId} 0 R >>\nendobj\n`;
+    const imgHeader = `${imgObjId} 0 obj\n${page.imgDict}\nstream\n`;
+    const imgFooter = '\nendstream\nendobj\n';
+    const contentStream = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im1 Do\nQ\n`;
+    const cntObj = `${cntObjId} 0 obj\n<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`;
 
-  offsets.push(currentOffset);
-  currentOffset += obj5.length;
+    offsets.push(currentOffset);
+    currentOffset += pageObj.length;
 
+    offsets.push(currentOffset);
+    currentOffset += imgHeader.length + page.streamBuffer.length + imgFooter.length;
+
+    offsets.push(currentOffset);
+    currentOffset += cntObj.length;
+
+    return { pageObj, imgHeader, streamBuffer: page.streamBuffer, imgFooter, cntObj };
+  });
+
+  const totalObjCount = 1 + 2 + pageCount * 3;
   const xrefOffset = currentOffset;
-  let xref = `xref\n0 6\n0000000000 65535 f \n`;
+  let xref = `xref\n0 ${totalObjCount}\n0000000000 65535 f \n`;
   for (let i = 0; i < offsets.length; i++) {
     xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
   }
 
-  const trailer = `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  const trailer = `trailer\n<< /Size ${totalObjCount} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
 
-  const totalLength =
-    header.length +
-    obj1.length +
-    obj2.length +
-    obj3.length +
-    imgHeader.length +
-    streamBuffer.length +
-    imgFooter.length +
-    obj5.length +
-    xref.length +
-    trailer.length;
-
+  const totalLength = xrefOffset + xref.length + trailer.length;
   const uint8 = new Uint8Array(totalLength);
   let pos = 0;
 
@@ -1269,12 +1449,16 @@ function assembleSingleImagePdf(imageDictHeader, streamBuffer, pageWidthPt, page
   writeStr(header);
   writeStr(obj1);
   writeStr(obj2);
-  writeStr(obj3);
-  writeStr(imgHeader);
-  uint8.set(streamBuffer, pos);
-  pos += streamBuffer.length;
-  writeStr(imgFooter);
-  writeStr(obj5);
+
+  for (const chunk of pageChunks) {
+    writeStr(chunk.pageObj);
+    writeStr(chunk.imgHeader);
+    uint8.set(chunk.streamBuffer, pos);
+    pos += chunk.streamBuffer.length;
+    writeStr(chunk.imgFooter);
+    writeStr(chunk.cntObj);
+  }
+
   writeStr(xref);
   writeStr(trailer);
 
@@ -1282,125 +1466,207 @@ function assembleSingleImagePdf(imageDictHeader, streamBuffer, pageWidthPt, page
 }
 
 /**
- * Pure JavaScript Lossless PDF 1.4 Binary Generator (FlateDecode + PNG Sub Predictor /Predictor 11)
- * Keeps crisp 1px CAD lines & tiny callout text 100% lossless (NO JPEG artifacts) with streaming low-RAM memory usage.
+ * Compress a single HTML Canvas into PDF XObject image dict + compressed stream bytes
  */
-export async function buildPdfFromLosslessCanvas(canvas, pageWidthPt, pageHeightPt) {
+async function encodeCanvasForPdf(canvas, quality = 0.96) {
   const widthPx = canvas.width;
   const heightPx = canvas.height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-  const cs = new CompressionStream('deflate');
-  const writer = cs.writable.getWriter();
-  const compressedPromise = new Response(cs.readable).arrayBuffer();
+  if (typeof CompressionStream !== 'undefined') {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-  const BAND_ROWS = 128;
-  const rowRgbBytes = widthPx * 3;
-  const rowStride = rowRgbBytes + 1;
+    const cs = new CompressionStream('deflate');
+    const writer = cs.writable.getWriter();
+    const compressedPromise = new Response(cs.readable).arrayBuffer();
 
-  for (let startY = 0; startY < heightPx; startY += BAND_ROWS) {
-    const bandH = Math.min(BAND_ROWS, heightPx - startY);
-    const imgData = ctx.getImageData(0, startY, widthPx, bandH).data;
-    const outBand = new Uint8Array(rowStride * bandH);
+    const BAND_ROWS = 128;
+    const rowRgbBytes = widthPx * 3;
+    const rowStride = rowRgbBytes + 1;
 
-    for (let y = 0; y < bandH; y++) {
-      const srcRowStart = y * widthPx * 4;
-      const dstRowStart = y * rowStride;
-      outBand[dstRowStart] = 1; // PNG Sub filter (type 1)
+    for (let startY = 0; startY < heightPx; startY += BAND_ROWS) {
+      const bandH = Math.min(BAND_ROWS, heightPx - startY);
+      const imgData = ctx.getImageData(0, startY, widthPx, bandH).data;
+      const outBand = new Uint8Array(rowStride * bandH);
 
-      // Pixel 0 (no left neighbor)
-      outBand[dstRowStart + 1] = imgData[srcRowStart];
-      outBand[dstRowStart + 2] = imgData[srcRowStart + 1];
-      outBand[dstRowStart + 3] = imgData[srcRowStart + 2];
+      for (let y = 0; y < bandH; y++) {
+        const srcRowStart = y * widthPx * 4;
+        const dstRowStart = y * rowStride;
+        outBand[dstRowStart] = 1; // PNG Sub filter (type 1)
 
-      for (let x = 1; x < widthPx; x++) {
-        const s = srcRowStart + x * 4;
-        const d = dstRowStart + 1 + x * 3;
-        outBand[d] = (imgData[s] - imgData[s - 4]) & 0xff;
-        outBand[d + 1] = (imgData[s + 1] - imgData[s - 3]) & 0xff;
-        outBand[d + 2] = (imgData[s + 2] - imgData[s - 2]) & 0xff;
+        outBand[dstRowStart + 1] = imgData[srcRowStart];
+        outBand[dstRowStart + 2] = imgData[srcRowStart + 1];
+        outBand[dstRowStart + 3] = imgData[srcRowStart + 2];
+
+        for (let x = 1; x < widthPx; x++) {
+          const s = srcRowStart + x * 4;
+          const d = dstRowStart + 1 + x * 3;
+          outBand[d] = (imgData[s] - imgData[s - 4]) & 0xff;
+          outBand[d + 1] = (imgData[s + 1] - imgData[s - 3]) & 0xff;
+          outBand[d + 2] = (imgData[s + 2] - imgData[s - 2]) & 0xff;
+        }
       }
+
+      await writer.write(outBand);
     }
 
-    await writer.write(outBand);
+    await writer.close();
+    const compressedBuffer = new Uint8Array(await compressedPromise);
+    const imgDict = `<< /Type /XObject /Subtype /Image /Width ${widthPx} /Height ${heightPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 11 /Colors 3 /BitsPerComponent 8 /Columns ${widthPx} >> /Length ${compressedBuffer.length} >>`;
+    return { imgDict, streamBuffer: compressedBuffer, widthPx, heightPx };
   }
 
-  await writer.close();
-  const compressedBuffer = new Uint8Array(await compressedPromise);
-
-  const imgDict = `<< /Type /XObject /Subtype /Image /Width ${widthPx} /Height ${heightPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 11 /Colors 3 /BitsPerComponent 8 /Columns ${widthPx} >> /Length ${compressedBuffer.length} >>`;
-  return assembleSingleImagePdf(imgDict, compressedBuffer, pageWidthPt, pageHeightPt);
+  // Fallback JPEG encoding when CompressionStream is unavailable
+  const jpegBlob = await new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality);
+  });
+  if (!jpegBlob) throw new Error('Failed to generate JPEG blob from canvas');
+  const jpegBuffer = new Uint8Array(await jpegBlob.arrayBuffer());
+  const imgDict = `<< /Type /XObject /Subtype /Image /Width ${widthPx} /Height ${heightPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBuffer.length} >>`;
+  return { imgDict, streamBuffer: jpegBuffer, widthPx, heightPx };
 }
 
 /**
- * Fallback JPEG PDF 1.4 Binary Generator (used only if CompressionStream is unavailable)
+ * Pure JavaScript Lossless PDF 1.4 Binary Generator (Single Canvas wrapper)
+ */
+export async function buildPdfFromLosslessCanvas(canvas, pageWidthPt, pageHeightPt) {
+  const encoded = await encodeCanvasForPdf(canvas, 0.98);
+  return assembleMultiPageImagePdf([encoded], pageWidthPt, pageHeightPt);
+}
+
+/**
+ * Fallback JPEG PDF 1.4 Binary Generator
  */
 export function buildPdfFromJpegBuffer(jpegBuffer, widthPx, heightPx, pageWidthPt, pageHeightPt) {
   const imgDict = `<< /Type /XObject /Subtype /Image /Width ${widthPx} /Height ${heightPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBuffer.length} >>`;
-  return assembleSingleImagePdf(imgDict, jpegBuffer, pageWidthPt, pageHeightPt);
+  return assembleMultiPageImagePdf([{ imgDict, streamBuffer: jpegBuffer }], pageWidthPt, pageHeightPt);
 }
 
 /**
- * 1-Click Direct Download PDF File (Lossless FlateDecode 600 DPI)
+ * Resolve PDF page points for a given canvas dimension & paperSize
+ */
+function resolvePdfPageDimensions(widthPx, heightPx, paperSize = 'NATIVE') {
+  if (paperSize === 'A4') return { pageWPt: 841.89, pageHPt: 595.28 };
+  if (paperSize === 'A3') return { pageWPt: 1190.55, pageHPt: 841.89 };
+  return { pageWPt: 1200, pageHPt: (1200 * heightPx) / widthPx };
+}
+
+/**
+ * Release temporary HTML Canvas memory immediately after page encoding
+ */
+function releaseCanvasMemory(canvas) {
+  if (!canvas) return;
+  try {
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {}
+}
+
+/**
+ * Load CAD base map once for fast sequential multi-page Ultra-HD rendering
+ */
+async function loadBaseCadImage() {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  await new Promise((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Failed to load base CAD map image'));
+    img.src = '/peta-laa-model5-hd.png?v=model5';
+  });
+  return img;
+}
+
+/**
+ * 1-Click Direct Download PDF File (Single OR Multi-Page Chronological Year Export, Lossless 600 DPI)
  */
 export async function downloadMapPdf({
+  pages = null, // Optional multi-page specs: [{ year, linesWithLogs, customCardPositions, locationCount, jobCount }]
   linesWithLogs = [],
   showCallouts = true,
   showRadar = true,
   paperSize = 'NATIVE', // 'NATIVE' (Default CAD 3275:1835) | 'A3' | 'A4'
   quality = 0.98,
   customCardPositions = {},
+  onProgress = null,
 }) {
-  const canvas = await renderUltraHdCanvas({
-    linesWithLogs,
-    showCallouts,
-    showRadar,
-    scale: 3.0, // 3.0 gives 9825 x 5505 px on Desktop (auto-clamped safely on iOS)
-    customCardPositions,
-  });
+  const pageSpecs =
+    Array.isArray(pages) && pages.length > 0
+      ? pages
+      : [{ year: null, linesWithLogs, customCardPositions }];
 
-  let pageWPt = 1200;
-  let pageHPt = (1200 * canvas.height) / canvas.width;
+  const totalPages = pageSpecs.length;
+  const baseImg = await loadBaseCadImage();
+  const encodedPages = [];
+  let pageDimensions = null;
 
-  if (paperSize === 'A4') {
-    pageWPt = 841.89;
-    pageHPt = 595.28;
-  } else if (paperSize === 'A3') {
-    pageWPt = 1190.55;
-    pageHPt = 841.89;
-  }
+  for (let i = 0; i < totalPages; i++) {
+    const spec = pageSpecs[i];
+    if (typeof onProgress === 'function') {
+      onProgress({
+        currentPage: i + 1,
+        totalPages,
+        year: spec.year,
+      });
+      // Yield to browser UI so progress banner updates cleanly between heavy frames
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
 
-  let pdfBytes;
-  if (typeof CompressionStream !== 'undefined') {
-    pdfBytes = await buildPdfFromLosslessCanvas(canvas, pageWPt, pageHPt);
-  } else {
-    const jpegBlob = await new Promise((resolve) => {
-      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality);
+    const yearMeta = spec.year
+      ? {
+          year: spec.year,
+          pageIndex: i + 1,
+          totalPages,
+          locationCount: spec.locationCount ?? spec.linesWithLogs.length,
+          jobCount:
+            spec.jobCount ??
+            spec.linesWithLogs.reduce((sum, item) => sum + (item.logs?.length || 0), 0),
+        }
+      : null;
+
+    const canvas = await renderUltraHdCanvas({
+      linesWithLogs: spec.linesWithLogs,
+      showCallouts,
+      showRadar,
+      scale: 3.0,
+      customCardPositions: spec.customCardPositions || {},
+      yearMeta,
+      preloadedBaseImg: baseImg,
     });
-    if (!jpegBlob) throw new Error('Failed to generate JPEG blob from canvas');
-    const jpegBuffer = new Uint8Array(await jpegBlob.arrayBuffer());
-    pdfBytes = buildPdfFromJpegBuffer(jpegBuffer, canvas.width, canvas.height, pageWPt, pageHPt);
+
+    if (!pageDimensions) {
+      pageDimensions = resolvePdfPageDimensions(canvas.width, canvas.height, paperSize);
+    }
+
+    const encoded = await encodeCanvasForPdf(canvas, quality);
+    encodedPages.push(encoded);
+    releaseCanvasMemory(canvas);
   }
 
+  const pdfBytes = assembleMultiPageImagePdf(
+    encodedPages,
+    pageDimensions.pageWPt,
+    pageDimensions.pageHPt
+  );
   const pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
 
-  const now = new Date();
-  const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
-  const filename = `PETA_LAA_UPT_1.9_JATINEGARA_600DPI_${dateStr}.pdf`;
+  const yearsSorted = pageSpecs.map((p) => p.year).filter(Boolean);
+  const filename = formatMultiYearPdfFilename(yearsSorted, new Date());
 
   triggerDownload(pdfBlob, filename);
   return filename;
 }
 
 /**
- * 1-Click Direct Download Ultra HD PNG (600 DPI Lossless PNG)
+ * 1-Click Direct Download Ultra HD PNG (600 DPI Lossless PNG for active year or single view)
  */
 export async function downloadMapPng({
   linesWithLogs = [],
   showCallouts = true,
   showRadar = true,
   customCardPositions = {},
+  yearMeta = null,
 }) {
   const canvas = await renderUltraHdCanvas({
     linesWithLogs,
@@ -1408,50 +1674,98 @@ export async function downloadMapPng({
     showRadar,
     scale: 3.0, // 9825 x 5505 px Ultra HD on Desktop (auto-clamped safely on iOS)
     customCardPositions,
+    yearMeta,
   });
 
   const pngBlob = await new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), 'image/png');
   });
+  releaseCanvasMemory(canvas);
   if (!pngBlob) throw new Error('Failed to generate PNG blob');
 
   const now = new Date();
   const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
-  const filename = `PETA_LAA_UPT_1.9_JATINEGARA_600DPI_${dateStr}.png`;
+  const filename = yearMeta?.year
+    ? `PETA_LAA_UPT_1.9_JATINEGARA_TAHUN_${yearMeta.year}_${dateStr}.png`
+    : `PETA_LAA_UPT_1.9_JATINEGARA_600DPI_${dateStr}.png`;
 
   triggerDownload(pngBlob, filename);
   return filename;
 }
 
 /**
- * Native Browser Print to PDF (Opens print dialog with Lossless PNG Ultra HD resolution)
+ * Native Browser Print to PDF (Supports Multi-Page Chronological Printing)
  */
 export async function printMapWindow({
+  pages = null,
   linesWithLogs = [],
   showCallouts = true,
   showRadar = true,
   customCardPositions = {},
+  onProgress = null,
 }) {
-  const canvas = await renderUltraHdCanvas({
-    linesWithLogs,
-    showCallouts,
-    showRadar,
-    scale: 3.0,
-    customCardPositions,
-  });
+  const pageSpecs =
+    Array.isArray(pages) && pages.length > 0
+      ? pages
+      : [{ year: null, linesWithLogs, customCardPositions }];
 
-  const pngBlob = await new Promise((resolve) => {
-    canvas.toBlob((blob) => resolve(blob), 'image/png');
-  });
-  if (!pngBlob) throw new Error('Failed to generate lossless PNG for printing');
-  const blobUrl = URL.createObjectURL(pngBlob);
+  const totalPages = pageSpecs.length;
+  const baseImg = await loadBaseCadImage();
+  const blobUrls = [];
+
+  for (let i = 0; i < totalPages; i++) {
+    const spec = pageSpecs[i];
+    if (typeof onProgress === 'function') {
+      onProgress({ currentPage: i + 1, totalPages, year: spec.year });
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+
+    const yearMeta = spec.year
+      ? {
+          year: spec.year,
+          pageIndex: i + 1,
+          totalPages,
+          locationCount: spec.locationCount ?? spec.linesWithLogs.length,
+          jobCount:
+            spec.jobCount ??
+            spec.linesWithLogs.reduce((sum, item) => sum + (item.logs?.length || 0), 0),
+        }
+      : null;
+
+    const canvas = await renderUltraHdCanvas({
+      linesWithLogs: spec.linesWithLogs,
+      showCallouts,
+      showRadar,
+      scale: 3.0,
+      customCardPositions: spec.customCardPositions || {},
+      yearMeta,
+      preloadedBaseImg: baseImg,
+    });
+
+    const pngBlob = await new Promise((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), 'image/png');
+    });
+    releaseCanvasMemory(canvas);
+    if (!pngBlob) {
+      blobUrls.forEach((u) => URL.revokeObjectURL(u));
+      throw new Error('Failed to generate lossless PNG for printing');
+    }
+    blobUrls.push(URL.createObjectURL(pngBlob));
+  }
 
   const printWindow = window.open('', '_blank');
   if (!printWindow) {
-    URL.revokeObjectURL(blobUrl);
+    blobUrls.forEach((u) => URL.revokeObjectURL(u));
     alert('Popup diblokir oleh browser. Harap izinkan popup untuk mencetak PDF.');
     return;
   }
+
+  const pageImgsHtml = blobUrls
+    .map(
+      (url, idx) =>
+        `<div class="print-page${idx === blobUrls.length - 1 ? ' last' : ''}"><img src="${url}" /></div>`
+    )
+    .join('');
 
   printWindow.document.write(`
     <!DOCTYPE html>
@@ -1466,26 +1780,46 @@ export async function printMapWindow({
           body {
             margin: 0;
             padding: 0;
+            background: #ffffff;
+          }
+          .print-page {
+            width: 100vw;
+            height: 100vh;
             display: flex;
             align-items: center;
             justify-content: center;
-            background: #ffffff;
+            page-break-after: always;
+            break-after: page;
+          }
+          .print-page.last {
+            page-break-after: auto;
+            break-after: auto;
           }
           img {
-            width: 100vw;
-            height: auto;
-            max-height: 100vh;
+            width: 100%;
+            height: 100%;
             object-fit: contain;
             display: block;
           }
         </style>
       </head>
       <body>
-        <img src="${blobUrl}" onload="window.print();setTimeout(()=>{window.close();},500);" />
+        ${pageImgsHtml}
+        <script>
+          window.addEventListener('load', () => {
+            setTimeout(() => {
+              window.print();
+              setTimeout(() => { window.close(); }, 600);
+            }, 150);
+          });
+        </script>
       </body>
     </html>
   `);
   printWindow.document.close();
+  setTimeout(() => {
+    blobUrls.forEach((u) => URL.revokeObjectURL(u));
+  }, 60000);
 }
 
 /**
