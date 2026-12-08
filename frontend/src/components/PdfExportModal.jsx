@@ -335,6 +335,24 @@ export default function PdfExportModal({
     }
   };
 
+  // ========================================================
+  // UNIFIED POINTER EVENTS CALLOUT DRAG-AND-DROP (PER-YEAR ISOLATED)
+  // ========================================================
+  const handleCardPointerDown = (e, card, pageYear) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    setActiveYear(pageYear);
+
+    const rect = pagePaperRefs.current[pageYear]?.getBoundingClientRect();
+    const actualScale = rect && rect.width > 0 ? rect.width / CANVAS_W : currentScale;
+
+    const target = e.currentTarget;
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {}
+
     cardDragRef.current = {
       cardYear: pageYear,
       cardId: card.id,
