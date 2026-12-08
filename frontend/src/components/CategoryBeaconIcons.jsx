@@ -54,7 +54,12 @@ export function getBeaconStackDirection(line, center) {
 
   // Koridor Bawah (KLDB-CUK-KRI-BKS-BKT)
   if (dotY >= 1402) return 'DOWN';
-  if (title.includes('JALUR 3') || title.includes('JALUR 4') || title.includes('JALUR 5')) {
+  if (
+    id === 'cuk_jalur_1_empl' ||
+    title.includes('JALUR 3') ||
+    title.includes('JALUR 4') ||
+    title.includes('JALUR 5')
+  ) {
     return 'DOWN';
   }
   return 'UP';
@@ -142,10 +147,16 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
         categories,
         isApparatus,
         isSandwiched,
-        priority: (isSandwiched ? 0 : isApparatus ? 1 : 2) * 100 - categories.length,
+        priority: isSandwiched ? 0 : isApparatus ? 1 : 2,
       };
     })
-    .sort((a, b) => a.priority - b.priority || a.center.y - b.center.y || a.center.x - b.center.x);
+    .sort((a, b) =>
+      a.priority !== b.priority
+        ? a.priority - b.priority
+        : a.isSandwiched
+        ? a.center.y - b.center.y || b.categories.length - a.categories.length
+        : b.categories.length - a.categories.length || a.center.y - b.center.y || a.center.x - b.center.x
+    );
 
   const buildRows = (cats, cols) => {
     const rows = [];
@@ -239,12 +250,20 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
     const centroidDist = Math.hypot(centroidX - dotX, centroidY - dotY);
     if (centroidDist > 54) return null;
 
+    // Hard outward clamp for non-sandwiched corridor/outer tracks: NEVER jump into the middle corridor gap
+    if (!allowOpposite) {
+      if (primaryDir === 'UP' && centroidY > dotY - 12) return null;
+      if (primaryDir === 'DOWN' && centroidY < dotY + 12) return null;
+      if (primaryDir === 'LEFT' && centroidX > dotX - 12) return null;
+      if (primaryDir === 'RIGHT' && centroidX < dotX + 12) return null;
+    }
+
     // Directional alignment preference
     let dirPenalty = 0;
     if (primaryDir === 'UP' && centroidY > dotY - 6) {
-      dirPenalty = allowOpposite ? 16 : 90;
+      dirPenalty = 16;
     } else if (primaryDir === 'DOWN' && centroidY < dotY + 6) {
-      dirPenalty = allowOpposite ? 16 : 90;
+      dirPenalty = 16;
     } else if (primaryDir === 'LEFT' && centroidX > dotX - 6) {
       dirPenalty = 60;
     } else if (primaryDir === 'RIGHT' && centroidX < dotX + 6) {
@@ -292,8 +311,8 @@ export function computeBeaconIconLayout(linesWithLogs = []) {
       primaryDir === 'LEFT' || primaryDir === 'RIGHT'
         ? [0, -14, 14, -24, 24]
         : primaryDir === 'UP'
-        ? (allowOpposite ? [...upYs, ...downYs] : [...upYs, 22])
-        : (allowOpposite ? [...downYs, ...upYs] : [...downYs, -22]);
+        ? (allowOpposite ? [...upYs, ...downYs] : upYs)
+        : (allowOpposite ? [...downYs, ...upYs] : downYs);
 
     // 1. Horizontal single-row and multi-row compact clusters
     if (primaryDir === 'UP' || primaryDir === 'DOWN' || isApparatus) {
